@@ -233,14 +233,14 @@ public class IcebergConnectorScanRangeSource extends ConnectorScanRangeSource {
 
     // Note: unlike getSourceOutputs(), this path does not call addPartition(), so scan_lake_partition_num_limit is
     // never enforced here. This is intentional - it's only used by compaction (OPTIMIZE TABLE), not by user SELECTs.
-    public List<FileScanTask> getSourceFileScanOutputs(int maxSize, long fileSizeThreshold, boolean allFiles) {
+    public List<FileScanTask> getSourceFileScanOutputs(int maxSize, IcebergRewriteFileSelector selector) {
         try (Timer ignored = Tracers.watchScope(EXTERNAL, "ICEBERG.getScanFiles")) {
             List<FileScanTask> res = new ArrayList<>();
             while (hasMoreOutput() && res.size() < maxSize) {
                 RemoteFileInfo remoteFileInfo = remoteFileInfoSource.getOutput();
                 IcebergRemoteFileInfo icebergRemoteFileInfo = remoteFileInfo.cast();
                 FileScanTask fileScanTask = icebergRemoteFileInfo.getFileScanTask();
-                if (IcebergRewriteFileSelector.isRewriteCandidate(fileScanTask, fileSizeThreshold, allFiles)) {
+                if (selector.shouldRewrite(fileScanTask)) {
                     res.add(fileScanTask);
                 }
             }

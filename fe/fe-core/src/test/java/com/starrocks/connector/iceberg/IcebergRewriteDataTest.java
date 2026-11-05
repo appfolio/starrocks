@@ -28,9 +28,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.eq;
 
 public class IcebergRewriteDataTest extends TableTestBase {
 
@@ -53,13 +52,13 @@ public class IcebergRewriteDataTest extends TableTestBase {
     private IcebergRewriteData build(boolean skipSingleFilePartitions, long threshold) {
         List<FileScanTask> tasks = Lists.newArrayList(mockedNativeTableA.newScan().planFiles());
         IcebergConnectorScanRangeSource source = Mockito.mock(IcebergConnectorScanRangeSource.class);
-        Mockito.when(source.getSourceFileScanOutputs(anyInt(), anyLong(), eq(true)))
+        Mockito.when(source.getSourceFileScanOutputs(anyInt(), any(IcebergRewriteFileSelector.class)))
                 .thenReturn(tasks)
                 .thenReturn(Collections.emptyList());
         IcebergRewriteData rewriteData = new IcebergRewriteData();
         rewriteData.addSource(source);
         rewriteData.setSkipSingleFilePartitions(skipSingleFilePartitions, mockedNativeTableA.spec().specId());
-        rewriteData.buildNewScanNodeRange(threshold, false);
+        rewriteData.buildNewScanNodeRange(IcebergRewriteFileSelector.withDefaults(false, threshold));
         return rewriteData;
     }
 

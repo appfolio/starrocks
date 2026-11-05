@@ -40,6 +40,8 @@ public class IcebergRewriteData {
     // (with / without equality deletes), so candidates must be collected from all of them.
     private final List<IcebergConnectorScanRangeSource> sources = new ArrayList<>();
     private Map<StructLikeWrapper, List<TaskGroup>> partitionedTasks;
+    // Every file is listed so the position deletes on files left alone can be kept.
+    private static final IcebergRewriteFileSelector ALL_FILES = IcebergRewriteFileSelector.withDefaults(true, 0);
     private int maxScanRangeLength = 100;
     private long batchSize = 10L * 1024 * 1024 * 1024;
     private boolean skipSingleFilePartitions = false;
@@ -74,15 +76,15 @@ public class IcebergRewriteData {
         this.currentSpecId = currentSpecId;
     }
 
-    public void buildNewScanNodeRange(long fileSizeThreshold, boolean allFiles) {
+    public void buildNewScanNodeRange(IcebergRewriteFileSelector selector) {
         List<FileScanTask> candidates = new ArrayList<>();
         Set<DeleteFile> posDeletesOnUnpickedFiles = new HashSet<>();
         for (IcebergConnectorScanRangeSource source : sources) {
             List<FileScanTask> tasks;
             do {
-                tasks = source.getSourceFileScanOutputs(maxScanRangeLength, fileSizeThreshold, true);
+                tasks = source.getSourceFileScanOutputs(maxScanRangeLength, ALL_FILES);
                 for (FileScanTask task : tasks) {
-                    if (IcebergRewriteFileSelector.isRewriteCandidate(task, fileSizeThreshold, allFiles)) {
+                    if (selector.shouldRewrite(task)) {
                         candidates.add(task);
                     } else {
                         posDeletesOnUnpickedFiles.addAll(posDeletes(task));
@@ -99,7 +101,7 @@ public class IcebergRewriteData {
         partitionedTasks = new HashMap<>();
         for (Map.Entry<StructLikeWrapper, List<FileScanTask>> entry : byPartition.entrySet()) {
             List<FileScanTask> tasks = entry.getValue();
-            if (!allFiles && skipSingleFilePartitions && isSingleFileWithoutDeletes(tasks)) {
+            if (!selector.rewriteAll() && skipSingleFilePartitions && isSingleFileWithoutDeletes(tasks)) {
                 continue;
             }
             List<TaskGroup> taskGroups = new ArrayList<>();
