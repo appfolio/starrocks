@@ -122,33 +122,27 @@ public class ConnectorTableTriggerAnalyzeMgr {
             return;
         }
 
+        // Every lookup made while planning lands here, on the leader and on followers. Decide which columns are
+        // due from the statistics already in hand, and resolve the table only when an analyze will be queued.
+        // Resolving it runs in the cache-only Iceberg scope, where a metadata-cache miss reads metadata.json from
+        // object storage and throws it away: done up front, it re-read large table metadata on nearly every query,
+        // although most lookups find fresh statistics and queue nothing. The decision needs only the table's names,
+        // which its UUID carries, for the stats meta lookup.
+        String tableUUID = columnStats.keySet().iterator().next().tableUUID;
+        ExternalBasicStatsMeta statsMeta;
+        try {
+            StatisticsUtils.StatisticsTableName name = StatisticsUtils.parseStatisticsTableName(tableUUID);
+            statsMeta = GlobalStateMgr.getCurrentState().getAnalyzeMgr().getExternalTableBasicStatsMeta(
+                    name.catalog(), name.database(), name.table());
+        } catch (Exception e) {
+            LOG.warn("[ExternalStats] trigger skip | table_uuid={} reason=invalid_table_uuid", tableUUID);
+            return;
+        }
+
         Set<String> analyzeColumns = Sets.newHashSet();
         LocalDateTime now = LocalDateTime.now();
-        ExternalBasicStatsMeta statsMeta = null;
-        Triple<String, Database, Table> tableTriple = null;
-        boolean tableExist = false;
-        String tableUUID = null;
         for (Map.Entry<ConnectorTableColumnKey, Optional<ConnectorTableColumnStats>> entry : columnStats.entrySet()) {
             ConnectorTableColumnKey columnKey = entry.getKey();
-            // first check table exist
-            if (!tableExist) {
-                try (ConnectContext.ContextScope scope = ConnectContext.enterOnlyReadIcebergCacheScope(ConnectContext.get())) {
-                    tableTriple = StatisticsUtils.getTableTripleByUUID(scope.getContext(), columnKey.tableUUID);
-                    // check table could run analyze
-                    if (!tableTriple.getRight().isAnalyzableExternalTable()) {
-                        return;
-                    }
-                    tableExist = true;
-                    tableUUID = columnKey.tableUUID;
-                    statsMeta = GlobalStateMgr.getCurrentState().getAnalyzeMgr().getExternalTableBasicStatsMeta(
-                            tableTriple.getLeft(), tableTriple.getMiddle().getFullName(),
-                            tableTriple.getRight().getName());
-                } catch (Exception e) {
-                    LOG.warn("[ExternalStats] trigger skip | table_uuid={} reason=table_not_found", columnKey.tableUUID);
-                    return;
-                }
-            }
-
             // check column stats exist
             Optional<ConnectorTableColumnStats> columnStatsOptional = entry.getValue();
             if (columnStatsOptional.isEmpty()) {
@@ -175,15 +169,26 @@ public class ConnectorTableTriggerAnalyzeMgr {
                 }
             }
         }
+        if (analyzeColumns.isEmpty()) {
+            return;
+        }
 
-        if (!analyzeColumns.isEmpty()) {
-            // need to execute analyze
-            if (GlobalStateMgr.getCurrentState().isLeader()) {
-                this.connectorAnalyzeTaskQueue.addPendingTask(tableUUID,
-                        new ConnectorAnalyzeTask(tableTriple, analyzeColumns));
-            } else {
-                addTriggeredColumns(tableUUID, analyzeColumns);
+        // Some column is due: check the table exists and can be analyzed.
+        Triple<String, Database, Table> tableTriple;
+        try (ConnectContext.ContextScope scope = ConnectContext.enterOnlyReadIcebergCacheScope(ConnectContext.get())) {
+            tableTriple = StatisticsUtils.getTableTripleByUUID(scope.getContext(), tableUUID);
+            if (!tableTriple.getRight().isAnalyzableExternalTable()) {
+                return;
             }
+        } catch (Exception e) {
+            LOG.warn("[ExternalStats] trigger skip | table_uuid={} reason=table_not_found", tableUUID);
+            return;
+        }
+
+        if (GlobalStateMgr.getCurrentState().isLeader()) {
+            this.connectorAnalyzeTaskQueue.addPendingTask(tableUUID, new ConnectorAnalyzeTask(tableTriple, analyzeColumns));
+        } else {
+            addTriggeredColumns(tableUUID, analyzeColumns);
         }
     }
 

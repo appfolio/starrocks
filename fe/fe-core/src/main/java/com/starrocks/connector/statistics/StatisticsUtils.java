@@ -76,7 +76,7 @@ public class StatisticsUtils {
         return table;
     }
 
-    private static StatisticsTableName parseStatisticsTableName(String tableUUID) {
+    static StatisticsTableName parseStatisticsTableName(String tableUUID) {
         int catalogEnd = tableUUID.indexOf('.');
         int tableEnd = tableUUID.lastIndexOf('.');
         int databaseEnd = tableUUID.lastIndexOf('.', tableEnd - 1);
@@ -96,7 +96,7 @@ public class StatisticsUtils {
                 tableUUID.substring(databaseEnd + 1, tableEnd));
     }
 
-    private record StatisticsTableName(String catalog, String database, String table) {
+    record StatisticsTableName(String catalog, String database, String table) {
     }
 
     public static List<String> getTableNameByUUID(String tableUUID) {
