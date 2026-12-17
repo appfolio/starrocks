@@ -1536,8 +1536,7 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                 break;
             case LEFT_ANTI_JOIN:
             case NULL_AWARE_LEFT_ANTI_JOIN:
-                joinStatsBuilder = Statistics.buildFrom(innerJoinStats);
-                joinStatsBuilder.setOutputRowCount(max(
+                joinStatsBuilder = buildAntiJoinStatistics(rawCrossJoinStats, max(
                         leftRowCount * StatisticsEstimateCoefficient.DEFAULT_ANTI_JOIN_SELECTIVITY_COEFFICIENT,
                         leftRowCount - innerRowCount));
                 break;
@@ -1549,8 +1548,7 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                         rightStatistics, leftStatistics, eqOnPredicates, hasUncertainSelectivity, joinStatsBuilder);
                 break;
             case RIGHT_ANTI_JOIN:
-                joinStatsBuilder = Statistics.buildFrom(innerJoinStats);
-                joinStatsBuilder.setOutputRowCount(max(
+                joinStatsBuilder = buildAntiJoinStatistics(rawCrossJoinStats, max(
                         rightRowCount * StatisticsEstimateCoefficient.DEFAULT_ANTI_JOIN_SELECTIVITY_COEFFICIENT,
                         rightRowCount - innerRowCount));
                 break;
@@ -2031,6 +2029,25 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                 .filter(ScalarOperator::isColumnRef)
                 .map(column -> statistics.getColumnStatistic((ColumnRefOperator) column))
                 .anyMatch(ColumnStatistic::isUnknown);
+    }
+
+    // An anti join outputs the rows that found NO match, so its columns follow the preserved input's distribution.
+    // The inner join statistics describe the opposite set: they give each equi-join key min(ndv(left), ndv(right))
+    // distinct values, which for a small other side collapses the preserved key (375,705 -> 33 in the report that
+    // prompted this), and every join above then estimates a fan-out on that key. Shrinking the other side -- fewer
+    // rows to exclude -- made the estimate worse, the opposite of what an anti join does. Start from the inputs' own
+    // statistics instead (the cross product's) and only cap each column's distinct values at the output row count.
+    private static Statistics.Builder buildAntiJoinStatistics(Statistics crossJoinStats, double outputRowCount) {
+        Statistics.Builder builder = Statistics.buildFrom(crossJoinStats);
+        builder.setOutputRowCount(outputRowCount);
+        double maxDistinctValues = Math.max(1, outputRowCount);
+        crossJoinStats.getColumnStatistics().forEach((column, statistic) -> {
+            if (!statistic.isUnknown() && statistic.getDistinctValuesCount() > maxDistinctValues) {
+                builder.addColumnStatistic(column,
+                        ColumnStatistic.buildFrom(statistic).setDistinctValuesCount(maxDistinctValues).build());
+            }
+        });
+        return builder;
     }
 
     // Unmatched preserved rows retain their original key domain. Restore it after both null-padding passes of a

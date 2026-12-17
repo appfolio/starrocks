@@ -3064,4 +3064,73 @@ public class StatisticsCalculatorTest {
         Assertions.assertEquals(10, rowNumberStatistic.getDistinctValuesCount(), 0.001);
         Assertions.assertEquals(0, rowNumberStatistic.getNullsFraction(), 0.001);
     }
+
+    private Statistics estimateJoin(JoinOperator joinType, Group left, Group right, ColumnRefOperator leftKey,
+                                    ColumnRefOperator rightKey) {
+        var groupExpr = new GroupExpression(new LogicalJoinOperator(joinType,
+                new BinaryPredicateOperator(BinaryType.EQ, leftKey, rightKey)), Lists.newArrayList(left, right));
+        groupExpr.setGroup(new Group(2));
+        var ctx = new ExpressionContext(groupExpr);
+        new StatisticsCalculator(ctx, columnRefFactory, optimizerContext).estimatorStats();
+        return ctx.getStatistics();
+    }
+
+    private static Group joinInput(int id, double rowCount, Map<ColumnRefOperator, ColumnStatistic> columns) {
+        var group = new Group(id);
+        group.setStatistics(Statistics.builder().setOutputRowCount(rowCount).addColumnStatistics(columns).build());
+        group.setLogicalProperty(new LogicalProperty(new ColumnRefSet(Lists.newArrayList(columns.keySet()))));
+        return group;
+    }
+
+    /**
+     * An anti join outputs the preserved side's UNMATCHED rows, so its key keeps the preserved side's distinct
+     * values. It used to take the inner join's min(ndv(left), ndv(right)), collapsing a 375,705-value key to the
+     * other side's handful, and shrinking the other side made it worse.
+     */
+    @Test
+    public void testAntiJoinKeepsPreservedKeyDistinctValues() {
+        final var base = columnRefFactory.create("base_key", IntegerType.BIGINT, false);
+        final var overlay = columnRefFactory.create("overlay_key", IntegerType.BIGINT, false);
+        final var baseGroup = joinInput(0, 375705, ImmutableMap.of(base, new ColumnStatistic(1, 400000, 0, 8, 375705)));
+        double previous = 0;
+        for (double overlayRows : new double[] {1000, 100, 15, 1}) {
+            final var overlayGroup = joinInput(1, overlayRows,
+                    ImmutableMap.of(overlay, new ColumnStatistic(1, 400000, 0, 8, overlayRows)));
+            for (JoinOperator joinType : new JoinOperator[] {
+                    JoinOperator.LEFT_ANTI_JOIN, JoinOperator.NULL_AWARE_LEFT_ANTI_JOIN}) {
+                Statistics stats = estimateJoin(joinType, baseGroup, overlayGroup, base, overlay);
+                double ndv = stats.getColumnStatistic(base).getDistinctValuesCount();
+                Assertions.assertEquals(Math.min(375705, stats.getOutputRowCount()), ndv, 1, joinType + " " + overlayRows);
+                Assertions.assertTrue(stats.getOutputRowCount() <= 375705, joinType + " " + overlayRows);
+            }
+            // Fewer rows to exclude never means fewer distinct values left.
+            double ndv = estimateJoin(JoinOperator.LEFT_ANTI_JOIN, baseGroup, overlayGroup, base, overlay)
+                    .getColumnStatistic(base).getDistinctValuesCount();
+            Assertions.assertTrue(ndv >= previous, "overlay rows " + overlayRows);
+            previous = ndv;
+
+            // RIGHT_ANTI_JOIN is the mirror: the right side is preserved.
+            Statistics right = estimateJoin(JoinOperator.RIGHT_ANTI_JOIN, overlayGroup, baseGroup, overlay, base);
+            Assertions.assertEquals(Math.min(375705, right.getOutputRowCount()),
+                    right.getColumnStatistic(base).getDistinctValuesCount(), 1, "right anti " + overlayRows);
+        }
+    }
+
+    /**
+     * A preserved-side column with unknown statistics must not leave the anti join with the cross product's row
+     * count: the output is at most the preserved side's rows.
+     */
+    @Test
+    public void testAntiJoinWithUnknownColumnKeepsItsRowCount() {
+        final var base = columnRefFactory.create("base_key", IntegerType.BIGINT, false);
+        final var unknown = columnRefFactory.create("base_unknown", IntegerType.BIGINT, true);
+        final var overlay = columnRefFactory.create("overlay_key", IntegerType.BIGINT, false);
+        final var baseGroup = joinInput(0, 100000, ImmutableMap.of(
+                base, new ColumnStatistic(1, 100000, 0, 8, 100000), unknown, ColumnStatistic.unknown()));
+        final var overlayGroup = joinInput(1, 50, ImmutableMap.of(overlay, new ColumnStatistic(1, 100000, 0, 8, 50)));
+        Statistics stats = estimateJoin(JoinOperator.LEFT_ANTI_JOIN, baseGroup, overlayGroup, base, overlay);
+        Assertions.assertTrue(stats.getOutputRowCount() <= 100000, String.valueOf(stats.getOutputRowCount()));
+        Assertions.assertTrue(stats.getColumnStatistic(unknown).isUnknown());
+        Assertions.assertTrue(stats.getColumnStatistic(base).getDistinctValuesCount() > 50);
+    }
 }
