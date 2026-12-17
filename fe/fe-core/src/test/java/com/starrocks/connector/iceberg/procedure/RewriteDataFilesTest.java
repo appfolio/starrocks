@@ -455,4 +455,31 @@ public class RewriteDataFilesTest {
                         Map.of("delete_file_threshold", ConstantOperator.createBigint(0L))));
         Assertions.assertTrue(files.getMessage().contains("delete_file_threshold"), files.getMessage());
     }
+
+    @Test
+    void rewriteDataFilesShouldPassSkipSingleFilePartitionsToJob(@Mocked org.apache.iceberg.Table table,
+                                                                 @Mocked IcebergHiveCatalog icebergHiveCatalog) {
+        Boolean[] captured = new Boolean[2];
+        new MockUp<IcebergRewriteDataJob>() {
+            @Mock
+            public void prepare(Invocation inv) {
+                Object job = inv.getInvokedInstance();
+                Boolean skip = Deencapsulation.getField(job, "skipSingleFilePartitions");
+                captured[captured[0] == null ? 0 : 1] = skip;
+            }
+
+            @Mock
+            public IcebergRewriteDataJob.RewriteMetrics execute() {
+                return new IcebergRewriteDataJob.RewriteMetrics(0, 0, 0);
+            }
+        };
+
+        IcebergTableProcedure procedure = RewriteDataFilesProcedure.getInstance();
+        procedure.execute(newProcedureContext(table, icebergHiveCatalog), Map.of());
+        Assertions.assertFalse(captured[0]);
+
+        procedure.execute(newProcedureContext(table, icebergHiveCatalog),
+                Map.of("skip_single_file_partitions", ConstantOperator.createBoolean(true)));
+        Assertions.assertTrue(captured[1]);
+    }
 }

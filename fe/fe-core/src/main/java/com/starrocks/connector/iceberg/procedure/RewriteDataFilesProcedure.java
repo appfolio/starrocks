@@ -58,6 +58,7 @@ public class RewriteDataFilesProcedure extends IcebergTableProcedure {
     private static final String BATCH_PARALLELISM = "batch_parallelism";
     private static final String DELETE_RATIO_THRESHOLD = "delete_ratio_threshold";
     private static final String DELETE_FILE_THRESHOLD = "delete_file_threshold";
+    private static final String SKIP_SINGLE_FILE_PARTITIONS = "skip_single_file_partitions";
 
     private static final long DEFAULT_BATCH_SIZE = 10L * 1024 * 1024 * 1024;
     private static final long DEFAULT_BATCH_PARALLELISM = 1L;
@@ -77,7 +78,8 @@ public class RewriteDataFilesProcedure extends IcebergTableProcedure {
                         new NamedArgument(BATCH_SIZE, IntegerType.BIGINT, false),
                         new NamedArgument(BATCH_PARALLELISM, IntegerType.BIGINT, false),
                         new NamedArgument(DELETE_RATIO_THRESHOLD, FloatType.DOUBLE, false),
-                        new NamedArgument(DELETE_FILE_THRESHOLD, IntegerType.BIGINT, false)
+                        new NamedArgument(DELETE_FILE_THRESHOLD, IntegerType.BIGINT, false),
+                        new NamedArgument(SKIP_SINGLE_FILE_PARTITIONS, BooleanType.BOOLEAN, false)
                 ),
                 IcebergTableOperation.REWRITE_DATA_FILES
         );
@@ -85,10 +87,10 @@ public class RewriteDataFilesProcedure extends IcebergTableProcedure {
 
     @Override
     public ShowResultSet execute(IcebergTableProcedureContext context, Map<String, ConstantOperator> args) {
-        if (args.size() > 6) {
+        if (args.size() > 7) {
             throw new StarRocksConnectorException("invalid args. only support `rewrite_all`, " +
-                    "`min_file_size_bytes`, `batch_size`, `batch_parallelism`, `delete_ratio_threshold` and " +
-                    "`delete_file_threshold` in the rewrite data files operation");
+                    "`min_file_size_bytes`, `batch_size`, `batch_parallelism`, `delete_ratio_threshold`, " +
+                    "`delete_file_threshold` and `skip_single_file_partitions` in the rewrite data files operation");
         }
 
         boolean rewriteAll = args.get(REWRITE_ALL) != null && args.get(REWRITE_ALL)
@@ -131,6 +133,12 @@ public class RewriteDataFilesProcedure extends IcebergTableProcedure {
                 .orElseThrow(() -> new StarRocksConnectorException("invalid argument type for %s, expected positive BIGINT",
                         DELETE_FILE_THRESHOLD))
                 : IcebergRewriteFileSelector.DEFAULT_DELETE_FILE_THRESHOLD;
+        boolean skipSingleFilePartitions = args.get(SKIP_SINGLE_FILE_PARTITIONS) != null
+                && args.get(SKIP_SINGLE_FILE_PARTITIONS)
+                .castTo(BooleanType.BOOLEAN)
+                .map(ConstantOperator::getBoolean)
+                .orElseThrow(() -> new StarRocksConnectorException("invalid argument type for %s, expected BOOLEAN",
+                        SKIP_SINGLE_FILE_PARTITIONS));
         IcebergRewriteFileSelector fileSelector = new IcebergRewriteFileSelector(rewriteAll, minFileSizeBytes,
                 deleteRatioThreshold, deleteFileThreshold);
 
@@ -170,6 +178,7 @@ public class RewriteDataFilesProcedure extends IcebergTableProcedure {
         try {
             IcebergRewriteDataJob job = newRewriteJob(velCtx, writeRowLineage, fileSelector,
                     batchSize, batchParallelism, context.context(), stmt);
+            job.setSkipSingleFilePartitions(skipSingleFilePartitions);
             job.prepare();
             metrics = job.execute();
             success = true;

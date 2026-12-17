@@ -68,6 +68,7 @@ public class IcebergRewriteDataJob {
     // the comment on IcebergSinkExtra.baseSnapshotId.
     private Long baseSnapshotId;
     private long batchParallelism = 1;
+    private boolean skipSingleFilePartitions = false;
     private StatementBase parsedStmt;
     private final ConcurrentLinkedQueue<FinishArgs> collected = new ConcurrentLinkedQueue<>();
 
@@ -165,6 +166,10 @@ public class IcebergRewriteDataJob {
         this.originAlterStmt = stmt;
     }
 
+    public void setSkipSingleFilePartitions(boolean skipSingleFilePartitions) {
+        this.skipSingleFilePartitions = skipSingleFilePartitions;
+    }
+
     public void prepare() throws Exception {
         this.parsedStmt = com.starrocks.sql.parser.SqlParser
                 .parse(executionSql, context.getSessionVariable())
@@ -200,6 +205,10 @@ public class IcebergRewriteDataJob {
         this.rewriteData = new IcebergRewriteData();
         scanNodes.forEach(node -> rewriteData.addSource(node.getSourceRange()));
         this.rewriteData.setBatchSize(batchSize);
+        if (skipSingleFilePartitions) {
+            int currentSpecId = scanNodes.get(0).getIcebergTable().getNativeTable().spec().specId();
+            this.rewriteData.setSkipSingleFilePartitions(true, currentSpecId);
+        }
         this.rewriteData.buildNewScanNodeRange(fileSelector);
     }
 

@@ -23,9 +23,11 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 
@@ -37,6 +39,8 @@ public class IcebergRewriteData {
     private Map<StructLikeWrapper, List<TaskGroup>> partitionedTasks;
     private int maxScanRangeLength = 100;
     private long batchSize = 10L * 1024 * 1024 * 1024;
+    private boolean skipSingleFilePartitions = false;
+    private int currentSpecId = -1;
     private Iterator<List<TaskGroup>> outer;
     private Iterator<TaskGroup> inner = Collections.emptyIterator();
 
@@ -54,41 +58,64 @@ public class IcebergRewriteData {
         this.maxScanRangeLength = maxScanRangeLength;
     }
 
+    // Leave a partition alone when its only candidate is one file with no deletes, as Trino's OPTIMIZE does:
+    // rewriting it would only copy the file. Files written under an older spec are never skipped, so a rewrite
+    // still moves them to the current spec. Ignored with rewrite_all.
+    public void setSkipSingleFilePartitions(boolean skipSingleFilePartitions, int currentSpecId) {
+        this.skipSingleFilePartitions = skipSingleFilePartitions;
+        this.currentSpecId = currentSpecId;
+    }
+
     public void buildNewScanNodeRange(IcebergRewriteFileSelector selector) {
-        partitionedTasks = new HashMap<>();
+        // Collect every candidate first: whether a partition is skipped depends on all of its candidates.
+        Map<StructLikeWrapper, List<FileScanTask>> candidatesByPartition = new LinkedHashMap<>();
         for (IcebergConnectorScanRangeSource source : sources) {
-            collectFromSource(source, selector);
+            List<FileScanTask> tasks;
+            do {
+                tasks = source.getSourceFileScanOutputs(maxScanRangeLength, selector);
+                for (FileScanTask task : tasks) {
+                    candidatesByPartition.computeIfAbsent(partitionOf(task), k -> new ArrayList<>()).add(task);
+                }
+            } while (!tasks.isEmpty());
+        }
+
+        partitionedTasks = new HashMap<>();
+        for (Map.Entry<StructLikeWrapper, List<FileScanTask>> entry : candidatesByPartition.entrySet()) {
+            List<FileScanTask> tasks = entry.getValue();
+            if (skipSingleFilePartitions && !selector.rewriteAll() && isSingleFileWithoutDeletes(tasks)) {
+                continue;
+            }
+            List<TaskGroup> taskGroups = new ArrayList<>();
+            for (FileScanTask task : tasks) {
+                addToGroup(taskGroups, task);
+            }
+            partitionedTasks.put(entry.getKey(), taskGroups);
         }
         this.outer = partitionedTasks.values().iterator();
     }
 
-    private void collectFromSource(IcebergConnectorScanRangeSource source, IcebergRewriteFileSelector selector) {
-        List<FileScanTask> tasks;
-        do {
-            tasks = source.getSourceFileScanOutputs(maxScanRangeLength, selector);
-            for (FileScanTask task : tasks) {
-                PartitionSpec spec = task.spec();
-                StructLikeWrapper partitionWrapper = StructLikeWrapper.forType(spec.partitionType());
-                StructLikeWrapper partition = partitionWrapper.copyFor(task.file().partition());
-                partitionedTasks.putIfAbsent(partition, new ArrayList<TaskGroup>());
-                List<TaskGroup> taskGroups = partitionedTasks.get(partition);
-                boolean put = false;
+    // A large file may be split into several tasks, so count files, not tasks.
+    private boolean isSingleFileWithoutDeletes(List<FileScanTask> tasks) {
+        Set<String> files = tasks.stream().map(t -> t.file().location()).collect(Collectors.toSet());
+        FileScanTask only = tasks.get(0);
+        return files.size() == 1 && only.deletes().isEmpty() && only.spec().specId() == currentSpecId;
+    }
 
-                for (TaskGroup tg : taskGroups) {
-                    if (tg.getTotalSize() + task.file().fileSizeInBytes() <= batchSize) {
-                        tg.addTask(task);
-                        put = true;
-                        break;
-                    }
-                }
-
-                if (!put) {
-                    TaskGroup tg = new TaskGroup();
-                    tg.addTask(task);
-                    taskGroups.add(tg);
-                }
+    private void addToGroup(List<TaskGroup> taskGroups, FileScanTask task) {
+        for (TaskGroup tg : taskGroups) {
+            if (tg.getTotalSize() + task.file().fileSizeInBytes() <= batchSize) {
+                tg.addTask(task);
+                return;
             }
-        } while (!tasks.isEmpty());
+        }
+        TaskGroup tg = new TaskGroup();
+        tg.addTask(task);
+        taskGroups.add(tg);
+    }
+
+    private static StructLikeWrapper partitionOf(FileScanTask task) {
+        PartitionSpec spec = task.spec();
+        return StructLikeWrapper.forType(spec.partitionType()).copyFor(task.file().partition());
     }
 
     public boolean hasMoreTaskGroup() {
