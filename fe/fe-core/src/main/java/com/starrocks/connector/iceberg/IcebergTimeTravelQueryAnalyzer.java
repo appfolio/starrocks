@@ -70,11 +70,13 @@ public final class IcebergTimeTravelQueryAnalyzer {
         if (queryPeriod.getPeriodType() == QueryPeriod.PeriodType.TIMESTAMP) {
             return Optional.of(TimeTravelType.TIMESTAMP);
         }
-        if (queryPeriod.getEnd().isEmpty()) {
+        // An open-ended range (FOR VERSION FROM <start>) has no end: label it by its start.
+        Optional<Expr> bound = queryPeriod.getEnd().or(queryPeriod::getStart);
+        if (bound.isEmpty()) {
             return Optional.empty();
         }
 
-        Expr versionExpr = queryPeriod.getEnd().get();
+        Expr versionExpr = bound.get();
         if (versionExpr instanceof IntLiteral) {
             return Optional.of(TimeTravelType.SNAPSHOT);
         }

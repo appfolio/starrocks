@@ -32,6 +32,11 @@ public class QueryPeriod implements ParseNode {
         return new QueryPeriod(periodType, Optional.of(start), Optional.of(end));
     }
 
+    // A range with no end: everything after start, up to the table's current version.
+    public static QueryPeriod since(PeriodType periodType, Expr start) {
+        return new QueryPeriod(periodType, Optional.of(start), Optional.empty());
+    }
+
     private QueryPeriod(PeriodType periodType, Optional<Expr> start, Optional<Expr> end) {
         this.periodType = periodType;
         this.start = start;
