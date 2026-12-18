@@ -29,6 +29,7 @@ import com.starrocks.catalog.Database;
 import com.starrocks.catalog.Function;
 import com.starrocks.catalog.FunctionSet;
 import com.starrocks.catalog.HiveTable;
+import com.starrocks.catalog.IcebergTable;
 import com.starrocks.catalog.JDBCTable;
 import com.starrocks.catalog.MaterializedIndexMeta;
 import com.starrocks.catalog.OlapTable;
@@ -968,6 +969,16 @@ public class QueryAnalyzer {
                     if (hasTemporalClause(tableRelation) && !table.isTemporal()) {
                         throw unsupportedException("Unsupported table type for temporal clauses, table type: " +
                                 table.getType());
+                    }
+                    // The parser keeps a clause it builds no period for (timestamp ranges, ALL) as raw text only,
+                    // for MySQL temporal tables to push down. The Iceberg connector reads only the typed period, so
+                    // such a clause would silently read the whole current table: reject it instead.
+                    if (table instanceof IcebergTable && tableRelation.getQueryPeriod() == null &&
+                            !Strings.isNullOrEmpty(tableRelation.getQueryPeriodString())) {
+                        throw unsupportedException("Unsupported time travel clause on Iceberg table " +
+                                tableRelation.getName().toSql() + ": `" + tableRelation.getQueryPeriodString().trim() +
+                                "`. Use FOR VERSION AS OF, FOR VERSION BETWEEN ... AND ..., FOR VERSION FROM ... [TO ...]" +
+                                " or FOR TIMESTAMP AS OF");
                     }
 
                     if (table.isSupported()) {

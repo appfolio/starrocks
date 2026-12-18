@@ -328,18 +328,38 @@ public class MaterializedViewAnalyzerTest {
     }
 
     @Test
-    public void testCreateViewWithTimeTravelClause() {
+    public void testCreateViewWithIcebergVersionClause() {
+        // A view re-parses its stored SQL, clause included, on every use, so each query re-resolves the version.
+        for (String period : List.of("for version as of 1", "for version between 1 and 2",
+                "for version from 1 to 2", "for version from 1", "for version from 'main'")) {
+            analyzeSuccess("create view test.view_time_travel as " +
+                    "select id, data from iceberg0.partitioned_db.t1 " + period);
+        }
+    }
+
+    @Test
+    public void testCreateViewWithIcebergVersionClauseInCte() {
+        analyzeSuccess("create view test.view_time_travel_in_cte as " +
+                "with cte as (select id, data from iceberg0.partitioned_db.t1 for version from 1)\n" +
+                "select id, data from cte");
+    }
+
+    @Test
+    public void testCreateViewWithTimestampClause() {
         analyzeFail("create view test.view_time_travel as " +
-                        "select id, data from iceberg0.partitioned_db.t1 for version as of 1",
+                        "select id, data from iceberg0.partitioned_db.t1 for timestamp as of '2024-01-01 00:00:00'",
                 "Do not support create view with time travel clause");
     }
 
     @Test
-    public void testCreateViewWithTimeTravelClauseInCte() {
-        analyzeFail("create view test.view_time_travel_in_cte as " +
-                        "with cte as (select id, data from iceberg0.partitioned_db.t1 for version as of 1)\n" +
-                        "select id, data from cte",
-                "Do not support create view with time travel clause");
+    public void testIcebergRejectsClausesItWouldIgnore() {
+        // Without a typed period the Iceberg connector would read the whole current table.
+        for (String period : List.of("for system_time between '2024-01-01' and '2024-01-02'",
+                "for system_time from '2024-01-01' to '2024-01-02'", "for system_time from '2024-01-01'",
+                "for system_time all", "for version all")) {
+            analyzeFail("select id, data from iceberg0.partitioned_db.t1 " + period,
+                    "Unsupported time travel clause on Iceberg table");
+        }
     }
 
     @Test
@@ -352,10 +372,13 @@ public class MaterializedViewAnalyzerTest {
 
     @Test
     public void testAlterViewWithTimeTravelClause() throws Exception {
-        starRocksAssert.withView("create view test.view_alter_time_travel as select k1 from test.tbl1", () ->
-                analyzeFail("alter view test.view_alter_time_travel as " +
-                                "select id, data from iceberg0.partitioned_db.t1 for version as of 1",
-                        "Do not support alter view with time travel clause"));
+        starRocksAssert.withView("create view test.view_alter_time_travel as select k1 from test.tbl1", () -> {
+            analyzeSuccess("alter view test.view_alter_time_travel as " +
+                    "select id, data from iceberg0.partitioned_db.t1 for version from 1");
+            analyzeFail("alter view test.view_alter_time_travel as " +
+                            "select id, data from iceberg0.partitioned_db.t1 for timestamp as of '2024-01-01 00:00:00'",
+                    "Do not support alter view with time travel clause");
+        });
     }
 
     @Test
