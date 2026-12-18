@@ -6796,20 +6796,22 @@ public class AstBuilder extends com.starrocks.sql.parser.StarRocksBaseVisitor<Pa
 
     @Override
     public ParseNode visitQueryPeriod(com.starrocks.sql.parser.StarRocksParser.QueryPeriodContext context) {
-        if (context.periodType() == null || context.end == null) {
+        if (context.periodType() == null || (context.start == null && context.end == null)) {
             return null;
         }
 
         QueryPeriod.PeriodType type = getPeriodType((Token) context.periodType().getChild(0).getPayload());
-        Expr end = (Expr) visit(context.end);
         if (context.start != null) {
             // Start is exclusive, end inclusive: Iceberg reads the appends after start up to end.
+            // FROM with no TO leaves the end open; the connector reads up to the current snapshot.
             if (type != QueryPeriod.PeriodType.VERSION) {
                 return null;
             }
-            return QueryPeriod.range(type, (Expr) visit(context.start), end);
+            Expr start = (Expr) visit(context.start);
+            return context.end == null ? QueryPeriod.since(type, start)
+                    : QueryPeriod.range(type, start, (Expr) visit(context.end));
         }
-        return new QueryPeriod(type, end);
+        return new QueryPeriod(type, (Expr) visit(context.end));
     }
 
     private QueryPeriod.PeriodType getPeriodType(Token token) {

@@ -1278,9 +1278,13 @@ public class IcebergMetadata implements ConnectorMetadata {
         Optional<Long> end = endVersion.map(v -> getSnapshotIdFromVersion(icebergTable.getNativeTable(), v));
         if (start.isEmpty() && end.isEmpty()) {
             return TvrTableSnapshot.of(Optional.ofNullable(currentSnapshotOrFail(icebergTable)).map(Snapshot::snapshotId));
-        } else {
-            return TvrTableDelta.of(start, end);
         }
+        if (end.isEmpty()) {
+            // Open-ended range (FOR VERSION FROM <start>): read up to the current snapshot. A start snapshot
+            // was resolved, so the table has one; a lost one fails the query rather than reading nothing.
+            end = Optional.ofNullable(currentSnapshotOrFail(icebergTable)).map(Snapshot::snapshotId);
+        }
+        return TvrTableDelta.of(start, end);
     }
 
     // The current snapshot, or null for a table without one. Read it once and check that same read: a failed lazy

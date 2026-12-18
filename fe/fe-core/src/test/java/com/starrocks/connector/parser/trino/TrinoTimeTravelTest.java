@@ -145,6 +145,26 @@ public class TrinoTimeTravelTest {
     }
 
     @Test
+    public void testVersionRangesRenderFromTypedPeriod() {
+        // Without the raw clause text the formatter renders the typed period. A range must keep its start:
+        // rendering only the end would turn an incremental read into a full read of the end snapshot.
+        for (String[] c : List.of(new String[] {"for version between 1 and 2", "FOR VERSION BETWEEN 1 AND 2"},
+                new String[] {"for version from 1 to 2", "FOR VERSION BETWEEN 1 AND 2"},
+                new String[] {"for version from 1", "FOR VERSION FROM 1"})) {
+            StatementBase stmt = SqlParser.parse("select * from time_travel_test " + c[0], new SessionVariable()).get(0);
+            TableRelation relation = (TableRelation) ((SelectRelation) ((QueryStatement) stmt).getQueryRelation())
+                    .getRelation();
+            relation.setQueryPeriodString(null);
+            String regenerated = AstToSQLBuilder.toSQL(stmt);
+            Assertions.assertTrue(regenerated.contains(c[1]), regenerated);
+
+            QueryPeriod reparsed = parseTableRelation(regenerated).getQueryPeriod();
+            Assertions.assertEquals(relation.getQueryPeriod().getStart().isPresent(), reparsed.getStart().isPresent());
+            Assertions.assertEquals(relation.getQueryPeriod().getEnd().isPresent(), reparsed.getEnd().isPresent());
+        }
+    }
+
+    @Test
     public void testNoQueryPeriod() {
         Assertions.assertNull(parseTableRelation("select * from time_travel_test").getQueryPeriod());
     }
@@ -170,8 +190,20 @@ public class TrinoTimeTravelTest {
             Assertions.assertEquals(2L, ((IntLiteral) versionRange.getEnd().orElseThrow()).getValue());
         }
 
+        // FROM with no TO is an open-ended range: the end is left for the connector to resolve to the
+        // current snapshot. The start may be a snapshot id or a ref name.
+        QueryPeriod since = parseTableRelation("select * from time_travel_test for version from 1").getQueryPeriod();
+        Assertions.assertEquals(QueryPeriod.PeriodType.VERSION, since.getPeriodType());
+        Assertions.assertEquals(1L, ((IntLiteral) since.getStart().orElseThrow()).getValue());
+        Assertions.assertTrue(since.getEnd().isEmpty());
+        QueryPeriod sinceTag = parseTableRelation("select * from time_travel_test for version from 'merged' t")
+                .getQueryPeriod();
+        Assertions.assertEquals("merged", ((StringLiteral) sinceTag.getStart().orElseThrow()).getStringValue());
+        Assertions.assertTrue(sinceTag.getEnd().isEmpty());
+
         // A timestamp range and ALL still build no QueryPeriod; the raw text is kept for MySQL external tables.
-        for (String range : List.of("for system_time between '2024-01-01' and '2024-01-02'", "for version all")) {
+        for (String range : List.of("for system_time between '2024-01-01' and '2024-01-02'",
+                "for system_time from '2024-01-01'", "for version all")) {
             TableRelation relation = parseTableRelation("select * from time_travel_test " + range);
             Assertions.assertNull(relation.getQueryPeriod());
             Assertions.assertFalse(relation.getQueryPeriodString().isEmpty());

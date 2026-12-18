@@ -413,13 +413,20 @@ public class AST2SQLVisitor extends AST2StringVisitor {
         return sqlBuilder.toString();
     }
 
-    // "AS OF <expr>" is the only typed form that exists: QueryPeriod's constructor always takes an end and
-    // never a start, and the StarRocks parser records the BETWEEN/FROM..TO/ALL forms as raw text instead of
-    // building a period. Fail loudly rather than emit SQL that has quietly lost the clause.
+    // Render every typed form, so a period built without raw text (the Trino dialect) never loses its
+    // start bound: dropping it would turn a range read into a full read of the end snapshot.
     private String buildQueryPeriod(QueryPeriod queryPeriod) {
-        Expr end = queryPeriod.getEnd().orElseThrow(
-                () -> new IllegalStateException("Cannot render a query period without an end bound"));
-        return "FOR " + queryPeriod.getPeriodType().name() + " AS OF " + visit(end);
+        String prefix = "FOR " + queryPeriod.getPeriodType().name();
+        Optional<Expr> start = queryPeriod.getStart();
+        Optional<Expr> end = queryPeriod.getEnd();
+        if (start.isPresent()) {
+            return end.isPresent()
+                    ? prefix + " BETWEEN " + visit(start.get()) + " AND " + visit(end.get())
+                    : prefix + " FROM " + visit(start.get());
+        }
+        Expr asOf = end.orElseThrow(
+                () -> new IllegalStateException("Cannot render a query period without a bound"));
+        return prefix + " AS OF " + visit(asOf);
     }
 
     @Override
