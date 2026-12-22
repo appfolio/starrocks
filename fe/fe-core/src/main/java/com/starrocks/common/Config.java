@@ -3297,6 +3297,13 @@ public class Config extends ConfigBase {
     public static long iceberg_remove_orphan_files_min_retention_seconds = 24L * 60L * 60L;
 
     /**
+     * Threads that read manifests and delete files for the Iceberg remove_orphan_files procedure.
+     * Shared by all concurrent calls. Read once, when the first call creates the pool.
+     */
+    @ConfField
+    public static int iceberg_remove_orphan_files_threads = 16;
+
+    /**
      * paimon metadata cache preheat, default false
      */
     @ConfField(mutable = true)
