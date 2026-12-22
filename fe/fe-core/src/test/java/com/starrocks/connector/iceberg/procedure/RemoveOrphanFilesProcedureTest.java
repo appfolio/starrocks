@@ -14,6 +14,7 @@
 
 package com.starrocks.connector.iceberg.procedure;
 
+import com.google.common.util.concurrent.MoreExecutors;
 import com.starrocks.common.Config;
 import com.starrocks.connector.HdfsEnvironment;
 import com.starrocks.connector.exception.StarRocksConnectorException;
@@ -22,7 +23,6 @@ import com.starrocks.qe.ConnectContext;
 import com.starrocks.sql.ast.AlterTableOperationClause;
 import com.starrocks.sql.ast.AlterTableStmt;
 import com.starrocks.sql.optimizer.operator.scalar.ConstantOperator;
-import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
@@ -42,6 +42,8 @@ import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
@@ -49,11 +51,14 @@ import org.mockito.Mockito;
 import java.io.IOException;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -75,6 +80,17 @@ public class RemoveOrphanFilesProcedureTest {
 
     private static final String TABLE_LOCATION = "s3://bucket/table";
     private static final String MANIFEST_LIST_LOCATION = "s3://bucket/table/metadata/snap-123-manifest-list.avro";
+
+    // Mockito's static mocks only apply on the thread that created them, so run the procedure's tasks inline.
+    @BeforeAll
+    static void runTasksInline() {
+        RemoveOrphanFilesProcedure.setExecutorForTest(MoreExecutors.newDirectExecutorService());
+    }
+
+    @AfterAll
+    static void restoreExecutor() {
+        RemoveOrphanFilesProcedure.setExecutorForTest(null);
+    }
 
     @Test
     void testTableLocationEmptyThrows() {
@@ -874,6 +890,7 @@ public class RemoveOrphanFilesProcedureTest {
 
             procedure.execute(createContext(table), args);
 
+            verify(mockFs, never()).getFileStatus(any(Path.class));
             verify(mockFs).delete(new Path(filePaths.get(4)), false);
             verify(mockFs).delete(new Path(filePaths.get(5)), false);
             verify(mockFs, never()).delete(new Path(filePaths.get(0)), false);
@@ -999,14 +1016,71 @@ public class RemoveOrphanFilesProcedureTest {
         }
     }
 
+    @Test
+    void testDeletesOrphanBatchesOnPool() throws Exception {
+        RemoveOrphanFilesProcedure procedure = RemoveOrphanFilesProcedure.getInstance();
+        Snapshot snapshot = mock(Snapshot.class);
+        when(snapshot.manifestListLocation()).thenReturn(null);
+        when(snapshot.allManifests(any(FileIO.class))).thenReturn(Collections.emptyList());
+
+        Table table = mock(Table.class);
+        when(table.location()).thenReturn(TABLE_LOCATION);
+        when(table.currentSnapshot()).thenReturn(snapshot);
+        when(table.snapshots()).thenReturn(Collections.singletonList(snapshot));
+        when(table.io()).thenReturn(mock(FileIO.class));
+        when(table.specs()).thenReturn(Collections.emptyMap());
+
+        Map<String, ConstantOperator> args = new HashMap<>();
+        args.put(RemoveOrphanFilesProcedure.OLDER_THAN,
+                ConstantOperator.createDatetime(LocalDateTime.now().minusDays(2)));
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        RemoveOrphanFilesProcedure.setExecutorForTest(pool);
+        try (MockedStatic<org.apache.iceberg.ReachableFileUtil> reachableUtil =
+                        mockStatic(org.apache.iceberg.ReachableFileUtil.class);
+                MockedStatic<FileSystem> fsStatic = mockStatic(FileSystem.class)) {
+            reachableUtil.when(() -> org.apache.iceberg.ReachableFileUtil.metadataFileLocations(
+                    any(Table.class), eq(false))).thenReturn(Collections.emptySet());
+            reachableUtil.when(() -> org.apache.iceberg.ReachableFileUtil.statisticsFilesLocations(any(Table.class)))
+                    .thenReturn(Collections.emptyList());
+
+            FileSystem mockFs = mock(FileSystem.class);
+            when(mockFs.makeQualified(any(Path.class))).thenAnswer(invocation -> invocation.getArgument(0));
+            List<LocatedFileStatus> entries = new ArrayList<>();
+            for (int i = 0; i < 2500; i++) {
+                entries.add(createLocatedFile(mockFs, TABLE_LOCATION + "/data/orphan-" + i + ".parquet", 0L));
+            }
+            Iterator<LocatedFileStatus> iterator = entries.iterator();
+            when(mockFs.listFiles(any(Path.class), eq(true))).thenReturn(new RemoteIterator<LocatedFileStatus>() {
+                @Override
+                public boolean hasNext() {
+                    return iterator.hasNext();
+                }
+
+                @Override
+                public LocatedFileStatus next() {
+                    return iterator.next();
+                }
+            });
+            fsStatic.when(() -> FileSystem.get(any(), any())).thenReturn(mockFs);
+
+            procedure.execute(createContext(table), args);
+
+            for (int i = 0; i < 2500; i++) {
+                verify(mockFs).delete(new Path(TABLE_LOCATION + "/data/orphan-" + i + ".parquet"), false);
+            }
+        } finally {
+            RemoveOrphanFilesProcedure.setExecutorForTest(MoreExecutors.newDirectExecutorService());
+            pool.shutdownNow();
+        }
+    }
+
     private LocatedFileStatus createLocatedFile(FileSystem fileSystem, String filePath, long modificationTime)
             throws IOException {
         Path path = new Path(filePath);
         LocatedFileStatus entry = mock(LocatedFileStatus.class);
         when(entry.getPath()).thenReturn(path);
-        FileStatus status = mock(FileStatus.class);
-        when(status.getModificationTime()).thenReturn(modificationTime);
-        when(fileSystem.getFileStatus(path)).thenReturn(status);
+        when(entry.getModificationTime()).thenReturn(modificationTime);
         return entry;
     }
 

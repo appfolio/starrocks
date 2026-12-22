@@ -14,7 +14,9 @@
 
 package com.starrocks.connector.iceberg.procedure;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.starrocks.common.Config;
+import com.starrocks.common.ThreadPoolManager;
 import com.starrocks.common.util.TimeUtils;
 import com.starrocks.connector.HdfsEnvironment;
 import com.starrocks.connector.exception.StarRocksConnectorException;
@@ -24,7 +26,6 @@ import com.starrocks.qe.ShowResultSet;
 import com.starrocks.sql.optimizer.operator.scalar.ConstantOperator;
 import com.starrocks.type.DateType;
 import com.starrocks.type.VarcharType;
-import org.apache.hadoop.fs.FileStatus;
 import org.apache.hadoop.fs.FileSystem;
 import org.apache.hadoop.fs.LocatedFileStatus;
 import org.apache.hadoop.fs.Path;
@@ -52,6 +53,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 import static com.starrocks.connector.iceberg.IcebergUtil.fileName;
@@ -75,6 +80,8 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
     public static final String LOCATION = "location";
 
     private static final RemoveOrphanFilesProcedure INSTANCE = new RemoveOrphanFilesProcedure();
+
+    private static volatile ExecutorService executor;
 
     public static RemoveOrphanFilesProcedure getInstance() {
         return INSTANCE;
@@ -128,31 +135,41 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
         }
 
         Set<String> processedManifestFilePaths = new HashSet<>();
-        Set<String> validFileNames = new HashSet<>();
+        Set<String> validFileNames = ConcurrentHashMap.newKeySet();
+        List<Future<?>> manifestScanFutures = new ArrayList<>();
 
-        for (Snapshot snapshot : table.snapshots()) {
-            if (snapshot.manifestListLocation() != null) {
-                validFileNames.add(fileName(snapshot.manifestListLocation()));
-            }
-
-            try (CloseableIterable<ManifestFile> manifests = IcebergUtil.readManifests(snapshot, table.io())) {
-                for (ManifestFile manifest : manifests) {
-                    if (!processedManifestFilePaths.add(manifest.path())) {
-                        continue;
-                    }
-
-                    validFileNames.add(fileName(manifest.path()));
-                    try (ManifestReader<? extends ContentFile<?>> manifestReader = readerForManifest(table, manifest)) {
-                        for (ContentFile<?> contentFile : manifestReader) {
-                            validFileNames.add(fileName(contentFile.location()));
-                        }
-                    } catch (IOException e) {
-                        throw new StarRocksConnectorException("Unable to list manifest file content from " + manifest.path(), e);
-                    }
+        try {
+            for (Snapshot snapshot : table.snapshots()) {
+                if (snapshot.manifestListLocation() != null) {
+                    validFileNames.add(fileName(snapshot.manifestListLocation()));
                 }
-            } catch (IOException e) {
-                throw new StarRocksConnectorException("Unable to read manifests for snapshot " + snapshot.snapshotId(), e);
+
+                try (CloseableIterable<ManifestFile> manifests = IcebergUtil.readManifests(snapshot, table.io())) {
+                    for (ManifestFile manifest : manifests) {
+                        if (!processedManifestFilePaths.add(manifest.path())) {
+                            continue;
+                        }
+
+                        validFileNames.add(fileName(manifest.path()));
+                        manifestScanFutures.add(executor().submit(() -> {
+                            try (ManifestReader<? extends ContentFile<?>> manifestReader =
+                                         readerForManifest(table, manifest)) {
+                                for (ContentFile<?> contentFile : manifestReader) {
+                                    validFileNames.add(fileName(contentFile.location()));
+                                }
+                            } catch (IOException e) {
+                                throw new StarRocksConnectorException(
+                                        "Unable to list manifest file content from " + manifest.path(), e);
+                            }
+                        }));
+                    }
+                } catch (IOException e) {
+                    throw new StarRocksConnectorException("Unable to read manifests for snapshot " + snapshot.snapshotId(), e);
+                }
             }
+            awaitAll(manifestScanFutures);
+        } finally {
+            manifestScanFutures.forEach(future -> future.cancel(true));
         }
 
         metadataFileLocations(table, false).stream()
@@ -241,6 +258,7 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
     private void scanAndDeleteInvalidFiles(String location, String tableLocation, long expiration,
                                            Set<String> validFiles, Map<Integer, PartitionSpec> specs,
                                            HdfsEnvironment hdfsEnvironment) {
+        List<Future<?>> deleteFutures = new ArrayList<>();
         try {
             URI uri = new Path(location).toUri();
             FileSystem fileSystem = FileSystem.get(uri, hdfsEnvironment.getConfiguration());
@@ -259,12 +277,12 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
                 if (isHiddenPath(tableRoot, filePath, hiddenPartitionPrefixes)) {
                     continue;
                 }
-                FileStatus status = fileSystem.getFileStatus(entry.getPath());
-                if (status.getModificationTime() < expiration &&
+                if (entry.getModificationTime() < expiration &&
                         !validFiles.contains(entry.getPath().getName())) {
                     filesToDelete.add(entry.getPath());
                     if (filesToDelete.size() >= DELETE_BATCH_SIZE) {
-                        deleteFiles(fileSystem, filesToDelete);
+                        List<Path> batch = List.copyOf(filesToDelete);
+                        deleteFutures.add(executor().submit(() -> deleteFiles(fileSystem, batch)));
                         filesToDelete.clear();
                     }
                 }
@@ -273,9 +291,12 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
                 deleteFiles(fileSystem, filesToDelete);
                 filesToDelete.clear();
             }
+            awaitAll(deleteFutures);
         } catch (IOException e) {
             String msg = e.getMessage() != null ? e.getMessage() : e.getClass().getName();
             throw new StarRocksConnectorException("Failed accessing data: " + msg, e);
+        } finally {
+            deleteFutures.forEach(future -> future.cancel(true));
         }
     }
 
@@ -291,6 +312,39 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
             currentPath = currentPath.getParent();
         }
         return currentPath == null;
+    }
+
+    private static ExecutorService executor() {
+        if (executor == null) {
+            synchronized (RemoveOrphanFilesProcedure.class) {
+                if (executor == null) {
+                    executor = ThreadPoolManager.newDaemonFixedThreadPoolWithUnboundedQueue(
+                            Config.iceberg_remove_orphan_files_threads, "iceberg-remove-orphan-files", false);
+                }
+            }
+        }
+        return executor;
+    }
+
+    @VisibleForTesting
+    static void setExecutorForTest(ExecutorService testExecutor) {
+        executor = testExecutor;
+    }
+
+    private static void awaitAll(List<Future<?>> futures) {
+        for (Future<?> future : futures) {
+            try {
+                future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new StarRocksConnectorException("Interrupted while removing orphan files", e);
+            } catch (ExecutionException e) {
+                if (e.getCause() instanceof StarRocksConnectorException cause) {
+                    throw cause;
+                }
+                throw new StarRocksConnectorException("Failed to remove orphan files: " + e.getCause(), e.getCause());
+            }
+        }
     }
 
     private void deleteFiles(FileSystem fs, List<Path> files) {
