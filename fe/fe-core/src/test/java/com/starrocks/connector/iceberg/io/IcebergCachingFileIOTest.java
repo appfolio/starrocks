@@ -24,11 +24,13 @@ import org.apache.hadoop.conf.Configuration;
 import org.apache.iceberg.hadoop.HadoopConfigurable;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.io.SupportsBulkOperations;
 import org.apache.iceberg.util.SerializableSupplier;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedWriter;
+import java.io.File;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -77,6 +79,29 @@ public class IcebergCachingFileIOTest {
         long cacheIOInputFileSize = cachingFileIOInputFile.getLength();
         Assertions.assertEquals(cacheIOInputFileSize, 39);
         cachingFileIO.deleteFile(path);
+    }
+
+    @Test
+    public void testDeleteFilesInBulk() throws IOException {
+        IcebergCachingFileIO cachingFileIO = new IcebergCachingFileIO();
+        cachingFileIO.setConf(new Configuration());
+        Map<String, String> icebergProperties = new HashMap<>();
+        icebergProperties.put("iceberg.catalog.type", "hive");
+        cachingFileIO.initialize(icebergProperties);
+        Assertions.assertTrue(cachingFileIO instanceof SupportsBulkOperations);
+
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; i < 3; i++) {
+            File file = File.createTempFile("bulk-delete-", ".avro");
+            paths.add("file:" + file.getAbsolutePath());
+            cachingFileIO.newInputFile(paths.get(i)).newStream().close();
+        }
+
+        cachingFileIO.deleteFiles(paths);
+
+        for (String path : paths) {
+            Assertions.assertFalse(new File(path.substring("file:".length())).exists());
+        }
     }
 
     @Test

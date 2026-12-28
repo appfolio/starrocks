@@ -67,6 +67,7 @@ import org.apache.iceberg.hadoop.HadoopInputFile;
 import org.apache.iceberg.hadoop.HadoopOutputFile;
 import org.apache.iceberg.hadoop.SerializableConfiguration;
 import org.apache.iceberg.hadoop.Util;
+import org.apache.iceberg.io.BulkDeletionFailureException;
 import org.apache.iceberg.io.ByteBufferInputStream;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
@@ -74,6 +75,7 @@ import org.apache.iceberg.io.OutputFile;
 import org.apache.iceberg.io.PositionOutputStream;
 import org.apache.iceberg.io.ResolvingFileIO;
 import org.apache.iceberg.io.SeekableInputStream;
+import org.apache.iceberg.io.SupportsBulkOperations;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
 import org.apache.iceberg.util.SerializableSupplier;
@@ -102,7 +104,7 @@ import static com.starrocks.credential.azure.AzureCloudConfigurationProvider.BLO
 /**
  * Implementation of FileIO that adds metadata content caching features.
  */
-public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
+public class IcebergCachingFileIO implements FileIO, HadoopConfigurable, SupportsBulkOperations {
     private static final Logger LOG = LogManager.getLogger(IcebergCachingFileIO.class);
     private static final int BUFFER_CHUNK_SIZE = 4 * 1024 * 1024; // 4MB
     private static final long CACHE_MAX_ENTRY_SIZE = Config.iceberg_metadata_cache_max_entry_size;
@@ -202,6 +204,16 @@ public class IcebergCachingFileIO implements FileIO, HadoopConfigurable {
         wrappedIO.deleteFile(path);
         // remove from cache.
         fileContentCache.invalidate(path);
+    }
+
+    @Override
+    public void deleteFiles(Iterable<String> pathsToDelete) throws BulkDeletionFailureException {
+        List<String> paths = Lists.newArrayList(pathsToDelete);
+        try {
+            wrappedIO.deleteFiles(paths);
+        } finally {
+            paths.forEach(fileContentCache::invalidate);
+        }
     }
 
     public FileIO getWrappedIO() {
