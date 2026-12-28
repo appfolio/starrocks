@@ -19,6 +19,7 @@ import com.starrocks.common.Config;
 import com.starrocks.connector.HdfsEnvironment;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.connector.iceberg.hive.IcebergHiveCatalog;
+import com.starrocks.connector.iceberg.io.IcebergCachingFileIO;
 import com.starrocks.qe.ConnectContext;
 import com.starrocks.sql.ast.AlterTableOperationClause;
 import com.starrocks.sql.ast.AlterTableStmt;
@@ -42,6 +43,7 @@ import org.apache.iceberg.io.CloseableIterable;
 import org.apache.iceberg.io.CloseableIterator;
 import org.apache.iceberg.io.FileIO;
 import org.apache.iceberg.io.InputFile;
+import org.apache.iceberg.io.ResolvingFileIO;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -643,6 +645,64 @@ public class RemoveOrphanFilesProcedureTest {
 
             IcebergTableProcedureContext context = createContext(table);
             assertDoesNotThrow(() -> procedure.execute(context, Collections.emptyMap()));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testExecuteReadsManifestsThroughUncachedIO() throws Exception {
+        RemoveOrphanFilesProcedure procedure = RemoveOrphanFilesProcedure.getInstance();
+        ManifestFile manifest = mock(ManifestFile.class);
+        when(manifest.path()).thenReturn("s3://bucket/table/metadata/m1.avro");
+        when(manifest.content()).thenReturn(ManifestContent.DATA);
+
+        ManifestReader<DataFile> manifestReader = mock(ManifestReader.class);
+        when(manifestReader.select(any())).thenReturn(manifestReader);
+        when(manifestReader.iterator()).thenReturn(CloseableIterable.<DataFile>empty().iterator());
+
+        ResolvingFileIO wrappedIO = mock(ResolvingFileIO.class);
+        IcebergCachingFileIO cachingIO = mock(IcebergCachingFileIO.class);
+        when(cachingIO.getWrappedIO()).thenReturn(wrappedIO);
+
+        Snapshot snapshot = mock(Snapshot.class);
+        when(snapshot.manifestListLocation()).thenReturn(null);
+        when(snapshot.allManifests(wrappedIO)).thenReturn(Collections.singletonList(manifest));
+
+        Table table = mock(Table.class);
+        when(table.location()).thenReturn(TABLE_LOCATION);
+        when(table.currentSnapshot()).thenReturn(snapshot);
+        when(table.snapshots()).thenReturn(Collections.singletonList(snapshot));
+        when(table.io()).thenReturn(cachingIO);
+
+        try (MockedStatic<ManifestFiles> mfStatic = mockStatic(ManifestFiles.class);
+                MockedStatic<org.apache.iceberg.ReachableFileUtil> reachableUtil =
+                        mockStatic(org.apache.iceberg.ReachableFileUtil.class);
+                MockedStatic<FileSystem> fsStatic = mockStatic(FileSystem.class)) {
+            mfStatic.when(() -> ManifestFiles.read(any(ManifestFile.class), any(FileIO.class)))
+                    .thenReturn(manifestReader);
+            reachableUtil.when(() -> org.apache.iceberg.ReachableFileUtil.metadataFileLocations(any(Table.class), eq(false)))
+                    .thenReturn(Collections.emptySet());
+            reachableUtil.when(() -> org.apache.iceberg.ReachableFileUtil.statisticsFilesLocations(any(Table.class)))
+                    .thenReturn(Collections.emptyList());
+
+            FileSystem mockFs = mock(FileSystem.class);
+            RemoteIterator<LocatedFileStatus> emptyIterator = new RemoteIterator<LocatedFileStatus>() {
+                @Override
+                public boolean hasNext() {
+                    return false;
+                }
+
+                @Override
+                public LocatedFileStatus next() {
+                    throw new java.util.NoSuchElementException();
+                }
+            };
+            when(mockFs.listFiles(any(Path.class), eq(true))).thenReturn(emptyIterator);
+            fsStatic.when(() -> FileSystem.get(any(), any())).thenReturn(mockFs);
+
+            assertDoesNotThrow(() -> procedure.execute(createContext(table), Collections.emptyMap()));
+            mfStatic.verify(() -> ManifestFiles.read(manifest, wrappedIO));
+            verify(snapshot, never()).allManifests(cachingIO);
         }
     }
 

@@ -22,6 +22,7 @@ import com.starrocks.connector.HdfsEnvironment;
 import com.starrocks.connector.exception.StarRocksConnectorException;
 import com.starrocks.connector.iceberg.IcebergTableOperation;
 import com.starrocks.connector.iceberg.IcebergUtil;
+import com.starrocks.connector.iceberg.io.IcebergCachingFileIO;
 import com.starrocks.qe.ShowResultSet;
 import com.starrocks.sql.optimizer.operator.scalar.ConstantOperator;
 import com.starrocks.type.DateType;
@@ -39,6 +40,7 @@ import org.apache.iceberg.Snapshot;
 import org.apache.iceberg.Table;
 import org.apache.iceberg.hadoop.HiddenPathFilter;
 import org.apache.iceberg.io.CloseableIterable;
+import org.apache.iceberg.io.FileIO;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -48,7 +50,6 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -134,7 +135,14 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
             location = table.location();
         }
 
-        Set<String> processedManifestFilePaths = new HashSet<>();
+        // Uncached, as IcebergMetadata reads them: the caching IO adds a HEAD per file and caches every manifest list.
+        FileIO io = table.io();
+        if (io instanceof IcebergCachingFileIO) {
+            io = ((IcebergCachingFileIO) io).getWrappedIO();
+        }
+        FileIO manifestIO = io;
+
+        Set<String> processedManifestFilePaths = ConcurrentHashMap.newKeySet();
         Set<String> validFileNames = ConcurrentHashMap.newKeySet();
         List<Future<?>> manifestScanFutures = new ArrayList<>();
 
@@ -144,16 +152,17 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
                     validFileNames.add(fileName(snapshot.manifestListLocation()));
                 }
 
-                try (CloseableIterable<ManifestFile> manifests = IcebergUtil.readManifests(snapshot, table.io())) {
-                    for (ManifestFile manifest : manifests) {
-                        if (!processedManifestFilePaths.add(manifest.path())) {
-                            continue;
-                        }
+                // readManifests reuses one ManifestFile per record, so each manifest is scanned before the next is read.
+                manifestScanFutures.add(executor().submit(() -> {
+                    try (CloseableIterable<ManifestFile> manifests = IcebergUtil.readManifests(snapshot, manifestIO)) {
+                        for (ManifestFile manifest : manifests) {
+                            if (!processedManifestFilePaths.add(manifest.path())) {
+                                continue;
+                            }
 
-                        validFileNames.add(fileName(manifest.path()));
-                        manifestScanFutures.add(executor().submit(() -> {
+                            validFileNames.add(fileName(manifest.path()));
                             try (ManifestReader<? extends ContentFile<?>> manifestReader =
-                                         readerForManifest(table, manifest)) {
+                                         readerForManifest(table, manifest, manifestIO)) {
                                 for (ContentFile<?> contentFile : manifestReader) {
                                     validFileNames.add(fileName(contentFile.location()));
                                 }
@@ -161,11 +170,12 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
                                 throw new StarRocksConnectorException(
                                         "Unable to list manifest file content from " + manifest.path(), e);
                             }
-                        }));
+                        }
+                    } catch (IOException e) {
+                        throw new StarRocksConnectorException(
+                                "Unable to read manifests for snapshot " + snapshot.snapshotId(), e);
                     }
-                } catch (IOException e) {
-                    throw new StarRocksConnectorException("Unable to read manifests for snapshot " + snapshot.snapshotId(), e);
-                }
+                }));
             }
             awaitAll(manifestScanFutures);
         } finally {
@@ -247,11 +257,11 @@ public class RemoveOrphanFilesProcedure extends IcebergTableProcedure {
         return path.endsWith("/") ? path.substring(0, path.length() - 1) : path;
     }
 
-    private ManifestReader<? extends ContentFile<?>> readerForManifest(Table table, ManifestFile manifest) {
+    private ManifestReader<? extends ContentFile<?>> readerForManifest(Table table, ManifestFile manifest, FileIO io) {
         return switch (manifest.content()) {
-            case DATA -> ManifestFiles.read(manifest, table.io()).select(MANIFEST_ENTRY_PROJECTION);
+            case DATA -> ManifestFiles.read(manifest, io).select(MANIFEST_ENTRY_PROJECTION);
             case DELETES ->
-                    ManifestFiles.readDeleteManifest(manifest, table.io(), table.specs()).select(MANIFEST_ENTRY_PROJECTION);
+                    ManifestFiles.readDeleteManifest(manifest, io, table.specs()).select(MANIFEST_ENTRY_PROJECTION);
         };
     }
 
