@@ -81,7 +81,8 @@ public class ExpireSnapshotsProcedure extends IcebergTableProcedure {
             }
         }
 
-        ExpireSnapshots expireSnapshots = context.transaction().expireSnapshots();
+        // On the table, not the transaction: a transaction's expire deletes files before it commits.
+        ExpireSnapshots expireSnapshots = context.table().expireSnapshots();
         if (olderThanMillis != -1) {
             expireSnapshots = expireSnapshots.expireOlderThan(olderThanMillis);
         }

@@ -50,7 +50,7 @@ public class ExpireSnapshotsProcedureTest {
     @Test
     void testRetainLastInvalidTypeThrows() {
         ExpireSnapshotsProcedure procedure = ExpireSnapshotsProcedure.getInstance();
-        IcebergTableProcedureContext context = createContextWithTransaction();
+        IcebergTableProcedureContext context = createContext();
 
         Map<String, ConstantOperator> args = new HashMap<>();
         args.put(ExpireSnapshotsProcedure.RETAIN_LAST, ConstantOperator.createVarchar("not_an_int"));
@@ -66,7 +66,7 @@ public class ExpireSnapshotsProcedureTest {
     @Test
     void testRetainLastZeroThrows() {
         ExpireSnapshotsProcedure procedure = ExpireSnapshotsProcedure.getInstance();
-        IcebergTableProcedureContext context = createContextWithTransaction();
+        IcebergTableProcedureContext context = createContext();
 
         Map<String, ConstantOperator> args = new HashMap<>();
         args.put(ExpireSnapshotsProcedure.RETAIN_LAST, ConstantOperator.createInt(0));
@@ -87,17 +87,19 @@ public class ExpireSnapshotsProcedureTest {
         when(expireSnapshots.retainLast(anyInt())).thenReturn(expireSnapshots);
         doNothing().when(expireSnapshots).commit();
 
+        Table table = Mockito.mock(Table.class);
+        when(table.expireSnapshots()).thenReturn(expireSnapshots);
         Transaction txn = Mockito.mock(Transaction.class);
-        when(txn.expireSnapshots()).thenReturn(expireSnapshots);
 
-        IcebergTableProcedureContext context = createContextWithTransaction(txn);
+        IcebergTableProcedureContext context = createContext(table, txn);
 
         Map<String, ConstantOperator> args = new HashMap<>();
         args.put(ExpireSnapshotsProcedure.RETAIN_LAST, ConstantOperator.createInt(5));
 
         assertDoesNotThrow(() -> procedure.execute(context, args));
 
-        verify(txn).expireSnapshots();
+        verify(table).expireSnapshots();
+        verify(txn, never()).expireSnapshots();
         verify(expireSnapshots).retainLast(5);
         verify(expireSnapshots, never()).expireOlderThan(anyLong());
         verify(expireSnapshots).commit();
@@ -109,14 +111,16 @@ public class ExpireSnapshotsProcedureTest {
         ExpireSnapshots expireSnapshots = Mockito.mock(ExpireSnapshots.class);
         doNothing().when(expireSnapshots).commit();
 
+        Table table = Mockito.mock(Table.class);
+        when(table.expireSnapshots()).thenReturn(expireSnapshots);
         Transaction txn = Mockito.mock(Transaction.class);
-        when(txn.expireSnapshots()).thenReturn(expireSnapshots);
 
-        IcebergTableProcedureContext context = createContextWithTransaction(txn);
+        IcebergTableProcedureContext context = createContext(table, txn);
 
         assertDoesNotThrow(() -> procedure.execute(context, Collections.emptyMap()));
 
-        verify(txn).expireSnapshots();
+        verify(table).expireSnapshots();
+        verify(txn, never()).expireSnapshots();
         verify(expireSnapshots, never()).retainLast(anyInt());
         verify(expireSnapshots, never()).expireOlderThan(anyLong());
         verify(expireSnapshots).commit();
@@ -130,10 +134,11 @@ public class ExpireSnapshotsProcedureTest {
         when(expireSnapshots.retainLast(anyInt())).thenReturn(expireSnapshots);
         doNothing().when(expireSnapshots).commit();
 
+        Table table = Mockito.mock(Table.class);
+        when(table.expireSnapshots()).thenReturn(expireSnapshots);
         Transaction txn = Mockito.mock(Transaction.class);
-        when(txn.expireSnapshots()).thenReturn(expireSnapshots);
 
-        IcebergTableProcedureContext context = createContextWithTransaction(txn);
+        IcebergTableProcedureContext context = createContext(table, txn);
 
         LocalDateTime olderThan = LocalDateTime.of(2024, 1, 1, 0, 0, 0);
         Map<String, ConstantOperator> args = new HashMap<>();
@@ -147,13 +152,12 @@ public class ExpireSnapshotsProcedureTest {
         verify(expireSnapshots).commit();
     }
 
-    private IcebergTableProcedureContext createContextWithTransaction() {
-        return createContextWithTransaction(Mockito.mock(Transaction.class));
+    private IcebergTableProcedureContext createContext() {
+        return createContext(Mockito.mock(Table.class), Mockito.mock(Transaction.class));
     }
 
-    private IcebergTableProcedureContext createContextWithTransaction(Transaction transaction) {
+    private IcebergTableProcedureContext createContext(Table table, Transaction transaction) {
         IcebergHiveCatalog catalog = Mockito.mock(IcebergHiveCatalog.class);
-        Table table = Mockito.mock(Table.class);
         ConnectContext ctx = Mockito.mock(ConnectContext.class);
         AlterTableStmt stmt = Mockito.mock(AlterTableStmt.class);
         AlterTableOperationClause clause = Mockito.mock(AlterTableOperationClause.class);
