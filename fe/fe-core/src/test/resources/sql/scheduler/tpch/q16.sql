@@ -1,28 +1,41 @@
 [scheduler]
-PLAN FRAGMENT 0(F05)
+PLAN FRAGMENT 0(F06)
   DOP: 16
   INSTANCES
-    INSTANCE(0-F05#0)
+    INSTANCE(0-F06#0)
       BE: 10003
 
-PLAN FRAGMENT 1(F04)
+PLAN FRAGMENT 1(F05)
   DOP: 16
   INSTANCES
-    INSTANCE(1-F04#0)
-      DESTINATIONS: 0-F05#0
+    INSTANCE(1-F05#0)
+      DESTINATIONS: 0-F06#0
       BE: 10001
-    INSTANCE(2-F04#1)
-      DESTINATIONS: 0-F05#0
+    INSTANCE(2-F05#1)
+      DESTINATIONS: 0-F06#0
       BE: 10002
-    INSTANCE(3-F04#2)
-      DESTINATIONS: 0-F05#0
+    INSTANCE(3-F05#2)
+      DESTINATIONS: 0-F06#0
       BE: 10003
 
-PLAN FRAGMENT 2(F00)
+PLAN FRAGMENT 2(F04)
   DOP: 16
   INSTANCES
-    INSTANCE(4-F00#0)
-      DESTINATIONS: 1-F04#0,2-F04#1,3-F04#2
+    INSTANCE(4-F04#0)
+      DESTINATIONS: 1-F05#0,2-F05#1,3-F05#2
+      BE: 10003
+    INSTANCE(5-F04#1)
+      DESTINATIONS: 1-F05#0,2-F05#1,3-F05#2
+      BE: 10002
+    INSTANCE(6-F04#2)
+      DESTINATIONS: 1-F05#0,2-F05#1,3-F05#2
+      BE: 10001
+
+PLAN FRAGMENT 3(F00)
+  DOP: 16
+  INSTANCES
+    INSTANCE(7-F00#0)
+      DESTINATIONS: 4-F04#0,5-F04#1,6-F04#2
       BE: 10001
       SCAN RANGES
         BUCKET SEQUENCES: [16, 1, 4, 7, 10, 13]
@@ -40,8 +53,8 @@ PLAN FRAGMENT 2(F00)
           4. partitionID=1440,tabletID=1463
           5. partitionID=1440,tabletID=1469
           6. partitionID=1440,tabletID=1475
-    INSTANCE(5-F00#1)
-      DESTINATIONS: 1-F04#0,2-F04#1,3-F04#2
+    INSTANCE(8-F00#1)
+      DESTINATIONS: 4-F04#0,5-F04#1,6-F04#2
       BE: 10002
       SCAN RANGES
         BUCKET SEQUENCES: [17, 2, 5, 8, 11, 14]
@@ -59,8 +72,8 @@ PLAN FRAGMENT 2(F00)
           4. partitionID=1440,tabletID=1465
           5. partitionID=1440,tabletID=1471
           6. partitionID=1440,tabletID=1477
-    INSTANCE(6-F00#2)
-      DESTINATIONS: 1-F04#0,2-F04#1,3-F04#2
+    INSTANCE(9-F00#2)
+      DESTINATIONS: 4-F04#0,5-F04#1,6-F04#2
       BE: 10003
       SCAN RANGES
         BUCKET SEQUENCES: [0, 3, 6, 9, 12, 15]
@@ -79,11 +92,11 @@ PLAN FRAGMENT 2(F00)
           5. partitionID=1440,tabletID=1467
           6. partitionID=1440,tabletID=1473
 
-PLAN FRAGMENT 3(F02)
+PLAN FRAGMENT 4(F02)
   DOP: 16
   INSTANCES
-    INSTANCE(7-F02#0)
-      DESTINATIONS: 4-F00#0,5-F00#1,6-F00#2
+    INSTANCE(10-F02#0)
+      DESTINATIONS: 7-F00#0,8-F00#1,9-F00#2
       BE: 10001
       SCAN RANGES
         4:OlapScanNode
@@ -91,8 +104,8 @@ PLAN FRAGMENT 3(F02)
           2. partitionID=1484,tabletID=1497
           3. partitionID=1484,tabletID=1503
           4. partitionID=1484,tabletID=1509
-    INSTANCE(8-F02#1)
-      DESTINATIONS: 4-F00#0,5-F00#1,6-F00#2
+    INSTANCE(11-F02#1)
+      DESTINATIONS: 7-F00#0,8-F00#1,9-F00#2
       BE: 10002
       SCAN RANGES
         4:OlapScanNode
@@ -100,8 +113,8 @@ PLAN FRAGMENT 3(F02)
           2. partitionID=1484,tabletID=1493
           3. partitionID=1484,tabletID=1499
           4. partitionID=1484,tabletID=1505
-    INSTANCE(9-F02#2)
-      DESTINATIONS: 4-F00#0,5-F00#1,6-F00#2
+    INSTANCE(12-F02#2)
+      DESTINATIONS: 7-F00#0,8-F00#1,9-F00#2
       BE: 10003
       SCAN RANGES
         4:OlapScanNode
@@ -117,21 +130,36 @@ PLAN FRAGMENT 0
 
   RESULT SINK
 
-  14:MERGING-EXCHANGE
+  16:MERGING-EXCHANGE
 
 PLAN FRAGMENT 1
  OUTPUT EXPRS:
   PARTITION: HASH_PARTITIONED: 9: p_brand, 10: p_type, 11: p_size
 
   STREAM DATA SINK
-    EXCHANGE ID: 14
+    EXCHANGE ID: 16
     UNPARTITIONED
 
-  13:SORT
+  15:SORT
   |  order by: <slot 23> 23: count DESC, <slot 9> 9: p_brand ASC, <slot 10> 10: p_type ASC, <slot 11> 11: p_size ASC
   |  offset: 0
   |  
-  12:AGGREGATE (update finalize)
+  14:AGGREGATE (merge finalize)
+  |  output: count(23: count)
+  |  group by: 9: p_brand, 10: p_type, 11: p_size
+  |  
+  13:EXCHANGE
+
+PLAN FRAGMENT 2
+ OUTPUT EXPRS:
+  PARTITION: HASH_PARTITIONED: 2: ps_suppkey, 9: p_brand, 10: p_type, 11: p_size
+
+  STREAM DATA SINK
+    EXCHANGE ID: 13
+    HASH_PARTITIONED: 9: p_brand, 10: p_type, 11: p_size
+
+  12:AGGREGATE (update serialize)
+  |  STREAMING
   |  output: count(2: ps_suppkey)
   |  group by: 9: p_brand, 10: p_type, 11: p_size
   |  
@@ -140,13 +168,13 @@ PLAN FRAGMENT 1
   |  
   10:EXCHANGE
 
-PLAN FRAGMENT 2
+PLAN FRAGMENT 3
  OUTPUT EXPRS:
   PARTITION: RANDOM
 
   STREAM DATA SINK
     EXCHANGE ID: 10
-    HASH_PARTITIONED: 9: p_brand, 10: p_type, 11: p_size
+    HASH_PARTITIONED: 2: ps_suppkey, 9: p_brand, 10: p_type, 11: p_size
 
   9:AGGREGATE (update serialize)
   |  STREAMING
@@ -197,7 +225,7 @@ PLAN FRAGMENT 2
      cardinality=1
      avgRowSize=47.0
 
-PLAN FRAGMENT 3
+PLAN FRAGMENT 4
  OUTPUT EXPRS:
   PARTITION: RANDOM
 

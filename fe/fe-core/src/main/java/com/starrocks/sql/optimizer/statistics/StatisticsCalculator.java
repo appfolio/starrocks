@@ -1833,7 +1833,10 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                 break;
             case LEFT_ANTI_JOIN:
             case NULL_AWARE_LEFT_ANTI_JOIN:
-                joinStatsBuilder = Statistics.buildFrom(innerJoinStats);
+                // An anti join emits the unmatched rows of its preserved side, whose columns keep that side's
+                // distribution. The inner join statistics describe the matched rows instead: they give each key
+                // min(ndv(left), ndv(right)), which collapses the preserved key when the other side is small.
+                joinStatsBuilder = Statistics.buildFrom(crossJoinStats);
                 joinStatsBuilder.setOutputRowCount(max(
                         leftRowCount * StatisticsEstimateCoefficient.DEFAULT_ANTI_JOIN_SELECTIVITY_COEFFICIENT,
                         leftRowCount - innerRowCount));
@@ -1846,7 +1849,7 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                         rightStatistics, leftStatistics, eqOnPredicates, hasUncertainSelectivity, joinStatsBuilder);
                 break;
             case RIGHT_ANTI_JOIN:
-                joinStatsBuilder = Statistics.buildFrom(innerJoinStats);
+                joinStatsBuilder = Statistics.buildFrom(crossJoinStats);
                 joinStatsBuilder.setOutputRowCount(max(
                         rightRowCount * StatisticsEstimateCoefficient.DEFAULT_ANTI_JOIN_SELECTIVITY_COEFFICIENT,
                         rightRowCount - innerRowCount));
@@ -1895,9 +1898,9 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
                     Math.max(Math.min(estimateStatistics.getOutputRowCount(), leftRowCount), 1));
         } else if (joinType.isAsofLeftOuterJoin()) {
             estimateStatistics = estimateStatistics.withOutputRowCount(Math.max(1, leftRowCount));
-        } else if (joinType.isLeftSemiJoin() || joinType.isRightSemiJoin()) {
+        } else if (joinType.isLeftSemiJoin() || joinType.isRightSemiJoin() || joinType.isAntiJoin()) {
             estimateStatistics = keepPreservedSide(estimateStatistics,
-                    context.getChildOutputColumns(joinType.isLeftSemiJoin() ? 0 : 1));
+                    context.getChildOutputColumns(joinType.isLeftSemiJoin() || joinType.isLeftAntiJoin() ? 0 : 1));
         }
         // Restore stats for outer joins after the residual ON predicates are evaluated
         if (joinType.isOuterJoin()) {
@@ -1909,7 +1912,7 @@ public class StatisticsCalculator extends OperatorVisitor<Void, ExpressionContex
         return visitOperator(context.getOp(), context);
     }
 
-    // A semi join outputs the columns of its preserved side only. Drop the other side's columns: they are no output,
+    // A semi or anti join outputs the columns of its preserved side only. Drop the other side's columns: they are no output,
     // and an unknown statistic among them would keep adjustStatisticsByRowCount from fitting the NDVs to the row
     // count, here and in every operator above.
     private static Statistics keepPreservedSide(Statistics statistics, ColumnRefSet preservedColumns) {
