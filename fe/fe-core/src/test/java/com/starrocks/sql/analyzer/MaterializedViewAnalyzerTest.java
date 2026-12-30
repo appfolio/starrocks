@@ -338,6 +338,14 @@ public class MaterializedViewAnalyzerTest {
     }
 
     @Test
+    public void testCreateViewWithIcebergTablePropertyStart() {
+        // The start is resolved when the view is queried, so the view can name a property set later.
+        analyzeSuccess("create view test.view_table_property_start as " +
+                "select id, data from iceberg0.partitioned_db.t1 " +
+                "for version from iceberg_table_property('iceberg0.partitioned_db.t2', 'merge.source-snapshot-id')");
+    }
+
+    @Test
     public void testCreateViewWithIcebergVersionClauseInCte() {
         analyzeSuccess("create view test.view_time_travel_in_cte as " +
                 "with cte as (select id, data from iceberg0.partitioned_db.t1 for version from 1)\n" +

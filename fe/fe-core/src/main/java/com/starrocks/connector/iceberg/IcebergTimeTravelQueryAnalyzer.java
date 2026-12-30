@@ -20,6 +20,7 @@ import com.starrocks.connector.metadata.iceberg.IcebergEntriesTable;
 import com.starrocks.connector.metadata.iceberg.IcebergFilesTable;
 import com.starrocks.connector.metadata.iceberg.LogicalIcebergMetadataTable;
 import com.starrocks.sql.analyzer.AnalyzerUtils;
+import com.starrocks.sql.analyzer.QueryPeriodResolver;
 import com.starrocks.sql.ast.QueryPeriod;
 import com.starrocks.sql.ast.StatementBase;
 import com.starrocks.sql.ast.expression.Expr;
@@ -77,7 +78,8 @@ public final class IcebergTimeTravelQueryAnalyzer {
         }
 
         Expr versionExpr = bound.get();
-        if (versionExpr instanceof IntLiteral) {
+        // iceberg_table_property() resolves to a snapshot id held in another table's property.
+        if (versionExpr instanceof IntLiteral || QueryPeriodResolver.isTablePropertyVersion(versionExpr)) {
             return Optional.of(TimeTravelType.SNAPSHOT);
         }
         if (!(versionExpr instanceof StringLiteral) || !(table instanceof IcebergTable)) {
