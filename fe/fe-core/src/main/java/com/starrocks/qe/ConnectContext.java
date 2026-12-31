@@ -122,6 +122,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 import static com.starrocks.common.util.Util.normalizeName;
 
@@ -147,6 +148,10 @@ public class ConnectContext {
     // nodes for processing or be processed repeatedly, but each execution instance will have
     // the same queryId
     protected UUID queryId;
+    // See holdQueryMetadatas.
+    private final Object queryMetadatasLock = new Object();
+    private MetadataMgr.QueryMetadatas heldQueryMetadatas;
+    private String heldQueryMetadatasQueryId;
 
     // A request will be executed multiple times because of retry or redirect.
     // This id is used to distinguish between different execution instances
@@ -1059,6 +1064,33 @@ public class ConnectContext {
 
     public UUID getQueryId() {
         return queryId;
+    }
+
+    /**
+     * Holds the running query's connector metadata (MetadataMgr) until it is released, so the bounded
+     * per-query cache cannot drop it while the query is analyzed. A new query id replaces the held entry.
+     */
+    public MetadataMgr.QueryMetadatas holdQueryMetadatas(String queryId, Supplier<MetadataMgr.QueryMetadatas> lookup) {
+        synchronized (queryMetadatasLock) {
+            if (heldQueryMetadatas == null || !queryId.equals(heldQueryMetadatasQueryId)) {
+                heldQueryMetadatas = lookup.get();
+                heldQueryMetadatasQueryId = queryId;
+            }
+            return heldQueryMetadatas;
+        }
+    }
+
+    /** Releases the connector metadata held for this query id; returns it, or null if none is held. */
+    public MetadataMgr.QueryMetadatas releaseQueryMetadatas(String queryId) {
+        synchronized (queryMetadatasLock) {
+            if (heldQueryMetadatas == null || !queryId.equals(heldQueryMetadatasQueryId)) {
+                return null;
+            }
+            MetadataMgr.QueryMetadatas released = heldQueryMetadatas;
+            heldQueryMetadatas = null;
+            heldQueryMetadatasQueryId = null;
+            return released;
+        }
     }
 
     public void setQueryId(UUID queryId) {

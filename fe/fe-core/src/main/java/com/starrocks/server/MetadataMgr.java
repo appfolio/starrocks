@@ -151,8 +151,12 @@ public class MetadataMgr {
         String queryId = notification.getKey();
         QueryMetadatas meta = notification.getValue();
         if (meta != null) {
-            meta.metadatas.values().forEach(ConnectorMetadata::clear);
-            if (notification.getCause() != RemovalCause.EXPLICIT) {
+            if (notification.getCause() == RemovalCause.EXPLICIT) {
+                meta.metadatas.values().forEach(ConnectorMetadata::clear);
+            } else {
+                // A size or idle eviction can hit a query that is still planning, and its context may still hold
+                // this entry (see getQueryMetadatas). Clearing it would make that query load its tables again, so
+                // leave it to the garbage collector once nothing holds it.
                 LOG.info("Evict cache due to {} and deregister query-level " +
                         "connector metadata on query id: {}", notification.getCause(), queryId);
             }
@@ -214,17 +218,35 @@ public class MetadataMgr {
         }
 
         if (queryId.isPresent()) { // use query-level cache if from query
-            QueryMetadatas queryMetadatas = metadataCacheByQueryId.getUnchecked(queryId.get());
+            QueryMetadatas queryMetadatas = getQueryMetadatas(queryId.get());
             return Optional.ofNullable(queryMetadatas.getConnectorMetadata(catalogName, queryId.get()));
         }
 
         return Optional.ofNullable(connector.getMetadata());
     }
 
+    /**
+     * The query's connector metadata, which loads each table once per query. The running query's own context
+     * holds its entry until removeQueryMetadata: the cache is bounded, and if it evicted the entry while the
+     * query is still being analyzed, a later lookup would load a table again and could see a newer version
+     * of it than an earlier lookup in the same query.
+     */
+    private QueryMetadatas getQueryMetadatas(String queryId) {
+        ConnectContext context = ConnectContext.get();
+        if (context != null && context.getQueryId() != null && queryId.equals(context.getQueryId().toString())) {
+            return context.holdQueryMetadatas(queryId, () -> metadataCacheByQueryId.getUnchecked(queryId));
+        }
+        return metadataCacheByQueryId.getUnchecked(queryId);
+    }
+
     public void removeQueryMetadata() {
         Optional<String> queryId = getOptionalQueryID();
         if (queryId.isPresent()) {
+            QueryMetadatas held = ConnectContext.get().releaseQueryMetadatas(queryId.get());
             QueryMetadatas queryMetadatas = metadataCacheByQueryId.getIfPresent(queryId.get());
+            if (held != null && held != queryMetadatas) {
+                held.metadatas.values().forEach(ConnectorMetadata::clear);
+            }
             if (queryMetadatas != null) {
                 queryMetadatas.metadatas.values().forEach(ConnectorMetadata::clear);
                 metadataCacheByQueryId.invalidate(queryId.get());
