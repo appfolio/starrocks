@@ -434,6 +434,28 @@ public class MetadataMgrTest {
     }
 
     @Test
+    public void testRunningQueryKeepsItsMetadataThroughEviction() {
+        MetadataMgr mgr = GlobalStateMgr.getCurrentState().getMetadataMgr();
+        UUID running = UUIDUtil.genUUID();
+        ConnectContext.get().setQueryId(running);
+        try {
+            ConnectorMetadata first = mgr.getOptionalMetadata("hive_catalog").orElseThrow();
+
+            // Other queries fill the bounded cache past its size, evicting the running query's entry.
+            for (int i = 0; i < 2 * Config.catalog_metadata_cache_size; i++) {
+                Assertions.assertTrue(mgr.getOptionalMetadata(Optional.of(UUIDUtil.genUUID().toString()),
+                        "hive_catalog").isPresent());
+            }
+
+            // The running query still reads through the metadata it started with, so it loads no table twice.
+            Assertions.assertSame(first, mgr.getOptionalMetadata("hive_catalog").orElseThrow());
+        } finally {
+            mgr.removeQueryMetadata();
+        }
+        Assertions.assertNull(ConnectContext.get().releaseQueryMetadatas(running.toString()));
+    }
+
+    @Test
     public void testDropDbIfExists() {
         assertThrows(MetaNotFoundException.class, () -> {
             MetadataMgr metadataMgr = AnalyzeTestUtil.getConnectContext().getGlobalStateMgr().getMetadataMgr();

@@ -1132,8 +1132,22 @@ public class AnalyzerUtils {
     }
 
     public static void prohibitTimeTravelQuery(StatementBase statementBase, String operation) {
+        prohibitTimeTravelQuery(statementBase, operation, false);
+    }
+
+    // allowIcebergVersionPeriods lets a view keep FOR VERSION clauses on Iceberg tables. A view re-parses its
+    // stored SQL on every use, and that SQL keeps the clause (AST2SQLVisitor.visitTable), so each query re-resolves
+    // the version: FOR VERSION FROM <start> reads up to the current snapshot at query time. Materialized views stay
+    // rejected: their refresh path does not preserve the clause, and their freshness tracks the current snapshot.
+    public static void prohibitTimeTravelQuery(StatementBase statementBase, String operation,
+                                               boolean allowIcebergVersionPeriods) {
         for (TableRelation tableRelation : collectTableRelations(statementBase)) {
             if (tableRelation.getQueryPeriod() == null && Strings.isNullOrEmpty(tableRelation.getQueryPeriodString())) {
+                continue;
+            }
+            if (allowIcebergVersionPeriods && tableRelation.getTable() instanceof IcebergTable &&
+                    tableRelation.getQueryPeriod() != null &&
+                    tableRelation.getQueryPeriod().getPeriodType() == QueryPeriod.PeriodType.VERSION) {
                 continue;
             }
 

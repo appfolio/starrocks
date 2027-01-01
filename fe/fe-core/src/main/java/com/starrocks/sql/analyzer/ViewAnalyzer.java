@@ -84,7 +84,7 @@ public class ViewAnalyzer {
             if (!CatalogMgr.isInternalCatalog(catalog)) {
                 SavedSqlGeoValidator.validate(stmt.getQueryStatement());
             }
-            AnalyzerUtils.prohibitTimeTravelQuery(stmt.getQueryStatement(), "create view");
+            AnalyzerUtils.prohibitTimeTravelQuery(stmt.getQueryStatement(), "create view", true);
             boolean hasTemporaryTable = AnalyzerUtils.hasTemporaryTables(stmt.getQueryStatement());
             if (hasTemporaryTable) {
                 throw new SemanticException("View can't base on temporary table");
@@ -140,7 +140,7 @@ public class ViewAnalyzer {
             if (!CatalogMgr.isInternalCatalog(catalog)) {
                 SavedSqlGeoValidator.validate(alterViewClause.getQueryStatement());
             }
-            AnalyzerUtils.prohibitTimeTravelQuery(alterViewClause.getQueryStatement(), "alter view");
+            AnalyzerUtils.prohibitTimeTravelQuery(alterViewClause.getQueryStatement(), "alter view", true);
             boolean hasTemporaryTable = AnalyzerUtils.hasTemporaryTables(((AlterViewClause) alterClause).getQueryStatement());
             if (hasTemporaryTable) {
                 throw new SemanticException("View can't base on temporary table");

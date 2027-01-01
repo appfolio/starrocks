@@ -436,6 +436,35 @@ public class IcebergMetadataTest extends TableTestBase {
     }
 
     @Test
+    public void testGetTableVersionRangeOpenEnded() {
+        IcebergHiveCatalog icebergHiveCatalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
+        IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergHiveCatalog,
+                Executors.newSingleThreadExecutor(), null);
+        mockedNativeTableA.newFastAppend().appendFile(FILE_A).commit();
+        Snapshot snap1 = mockedNativeTableA.currentSnapshot();
+        mockedNativeTableA.newFastAppend().appendFile(FILE_A_1).commit();
+        mockedNativeTableA.refresh();
+        Snapshot snap2 = mockedNativeTableA.currentSnapshot();
+        IcebergTable table = new IcebergTable(1, "tableA", CATALOG_NAME, CATALOG_NAME, "iceberg_db",
+                "tableA", "", Lists.newArrayList(), mockedNativeTableA, Maps.newHashMap());
+        Optional<ConnectorTableVersion> start = Optional.of(new ConnectorTableVersion(PointerType.VERSION,
+                ConstantOperator.createBigint(snap1.snapshotId())));
+
+        // FOR VERSION FROM <snap1>: the end resolves to the current snapshot, so the scan reads snap1..snap2.
+        TvrVersionRange openEnded = metadata.getTableVersionRange("iceberg_db", table, start, Optional.empty());
+        Assertions.assertInstanceOf(TvrTableDelta.class, openEnded);
+        Assertions.assertEquals(Optional.of(snap1.snapshotId()), openEnded.start());
+        Assertions.assertEquals(Optional.of(snap2.snapshotId()), openEnded.end());
+
+        // Starting at the current snapshot is an empty range, not an error.
+        Optional<ConnectorTableVersion> current = Optional.of(new ConnectorTableVersion(PointerType.VERSION,
+                ConstantOperator.createBigint(snap2.snapshotId())));
+        TvrVersionRange empty = metadata.getTableVersionRange("iceberg_db", table, current, Optional.empty());
+        Assertions.assertEquals(Optional.of(snap2.snapshotId()), empty.start());
+        Assertions.assertEquals(Optional.of(snap2.snapshotId()), empty.end());
+    }
+
+    @Test
     public void testGetVersionCommitTimeMillis() {
         IcebergHiveCatalog icebergHiveCatalog = new IcebergHiveCatalog(CATALOG_NAME, new Configuration(), DEFAULT_CONFIG);
         IcebergMetadata metadata = new IcebergMetadata(CATALOG_NAME, HDFS_ENVIRONMENT, icebergHiveCatalog,
