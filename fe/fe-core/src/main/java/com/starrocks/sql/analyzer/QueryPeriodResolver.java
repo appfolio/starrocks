@@ -16,6 +16,7 @@ package com.starrocks.sql.analyzer;
 
 import com.starrocks.catalog.IcebergTable;
 import com.starrocks.catalog.Table;
+import com.starrocks.catalog.TableName;
 import com.starrocks.common.tvr.TvrVersionRange;
 import com.starrocks.connector.ConnectorTableVersion;
 import com.starrocks.connector.PointerType;
@@ -40,6 +41,7 @@ import org.apache.iceberg.SnapshotRef;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -103,6 +105,45 @@ public class QueryPeriodResolver {
                 && TABLE_PROPERTY_VERSION_FUNCTION.equals(call.getFunctionName());
     }
 
+    /**
+     * Names the query's own FROM clause would use: a loaded table is reused within the query only under the same
+     * catalog, database and table name. Null unless the name has exactly three non-empty parts.
+     */
+    private static String[] tableNameParts(String tableName) {
+        String[] parts = tableName.split("\\.", -1);
+        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+            return null;
+        }
+        return parts;
+    }
+
+    /**
+     * The tables whose properties a query period's {@code iceberg_table_property()} bounds read. The privilege
+     * check treats each as read by the relation that carries the period: SELECT on it is required wherever the
+     * relation's own table is checked, and, as for that table, not for a relation inside a view that does not
+     * check its underlying tables. Malformed arguments name nothing; resolving them fails the query anyway.
+     */
+    public static List<TableName> tablePropertyVersionTables(QueryPeriod period) {
+        if (period == null) {
+            return List.of();
+        }
+        List<TableName> tables = new ArrayList<>();
+        for (Optional<Expr> bound : List.of(period.getStart(), period.getEnd())) {
+            if (bound.isEmpty() || !isTablePropertyVersion(bound.get())) {
+                continue;
+            }
+            List<Expr> args = bound.get().getChildren();
+            if (args.size() != 2 || !(args.get(0) instanceof StringLiteral literal)) {
+                continue;
+            }
+            String[] parts = tableNameParts(literal.getStringValue());
+            if (parts != null) {
+                tables.add(new TableName(parts[0], parts[1], parts[2]));
+            }
+        }
+        return tables;
+    }
+
     private static ConnectorTableVersion resolveTablePropertyVersion(FunctionCallExpr call, ConnectContext session) {
         List<Expr> args = call.getChildren();
         if (args.size() != 2 || !(args.get(0) instanceof StringLiteral) || !(args.get(1) instanceof StringLiteral)) {
@@ -111,10 +152,8 @@ public class QueryPeriodResolver {
         }
         String tableName = ((StringLiteral) args.get(0)).getStringValue();
         String key = ((StringLiteral) args.get(1)).getStringValue();
-        // Name the table as the query's own FROM clause does: a loaded table is reused within the query only
-        // under the same catalog, database and table name.
-        String[] parts = tableName.split("\\.", -1);
-        if (parts.length != 3 || parts[0].isEmpty() || parts[1].isEmpty() || parts[2].isEmpty()) {
+        String[] parts = tableNameParts(tableName);
+        if (parts == null) {
             throw new SemanticException("%s() needs a table name of the form 'catalog.db.table', got '%s'",
                     TABLE_PROPERTY_VERSION_FUNCTION, tableName);
         }
@@ -135,8 +174,10 @@ public class QueryPeriodResolver {
         try {
             snapshotId = Long.parseLong(value.trim());
         } catch (NumberFormatException e) {
-            throw new SemanticException("%s(): property '%s' of Iceberg table %s is '%s', not a snapshot id",
-                    TABLE_PROPERTY_VERSION_FUNCTION, key, tableName, value);
+            // The value is left out: whoever reads it is checked for SELECT on the table only when they name it
+            // outside a view (tablePropertyVersionTables), and analysis reaches this before that check runs.
+            throw new SemanticException("%s(): property '%s' of Iceberg table %s is not a snapshot id",
+                    TABLE_PROPERTY_VERSION_FUNCTION, key, tableName);
         }
         return new ConnectorTableVersion(PointerType.VERSION, ConstantOperator.createBigint(snapshotId));
     }

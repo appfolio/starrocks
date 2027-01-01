@@ -119,7 +119,7 @@ public class IcebergTablePropertyVersionTest extends TableTestBase {
         assertFails(call, QueryPeriod.PeriodType.VERSION, "has no property '" + KEY + "'");
 
         mockedNativeTableA.updateProperties().set(KEY, "main").commit();
-        assertFails(call, QueryPeriod.PeriodType.VERSION, "is 'main', not a snapshot id");
+        assertFails(call, QueryPeriod.PeriodType.VERSION, "is not a snapshot id");
 
         assertFails(call, QueryPeriod.PeriodType.TIMESTAMP, "supported only in FOR VERSION clauses");
         assertFails("iceberg_table_property('db.merged', '" + KEY + "')", QueryPeriod.PeriodType.VERSION,

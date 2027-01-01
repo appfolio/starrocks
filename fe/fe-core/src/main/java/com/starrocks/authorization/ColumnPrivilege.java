@@ -23,8 +23,10 @@ import com.starrocks.catalog.View;
 import com.starrocks.catalog.system.SystemTable;
 import com.starrocks.connector.metadata.MetadataTable;
 import com.starrocks.qe.ConnectContext;
+import com.starrocks.server.GlobalStateMgr;
 import com.starrocks.sql.analyzer.Analyzer;
 import com.starrocks.sql.analyzer.Authorizer;
+import com.starrocks.sql.analyzer.QueryPeriodResolver;
 import com.starrocks.sql.ast.AstTraverser;
 import com.starrocks.sql.ast.DeleteStmt;
 import com.starrocks.sql.ast.InsertStmt;
@@ -377,6 +379,15 @@ public class ColumnPrivilege {
             Table table = node.getTable();
             tableNameToTableObj.put(node.getName(), table);
             tableTableNameMap.put(table, node.getName());
+            // A FOR VERSION bound taken from another table's property reads that table: check it with this one.
+            for (TableName named : QueryPeriodResolver.tablePropertyVersionTables(node.getQueryPeriod())) {
+                Table namedTable = GlobalStateMgr.getCurrentState().getMetadataMgr()
+                        .getTable(ConnectContext.get(), named.getCatalog(), named.getDb(), named.getTbl());
+                if (namedTable != null && !tableNameToTableObj.containsKey(named)) {
+                    tableNameToTableObj.put(named, namedTable);
+                    tableTableNameMap.putIfAbsent(namedTable, named);
+                }
+            }
             return null;
         }
 
